@@ -87,11 +87,17 @@ pub fn css(t: &Theme) -> String {
          list, row {{ background: {raised}; color: {ink}; }}
          button {{ background: {raised}; color: {ink}; }}
          button:checked {{ background: {accent}; color: {ground}; }}
+         button:checked label {{ color: {ground}; }}
          button.quiet:checked {{ background: {ink}; color: {ground}; }}
          switch:checked {{ background: {muted}; }}
          .warn {{ color: {warn}; }}
          .ok {{ color: {ok}; }}
          .state {{ color: {muted}; font-size: 13px; }}
+         .heard {{ color: {muted}; font-style: italic; }}
+         list.takes row {{ border-bottom: 1px solid {ground}; }}
+         notebook > header, notebook > stack {{ background: {ground}; }}
+         notebook > header tab label {{ color: {muted}; }}
+         notebook > header tab:checked label {{ color: {ink}; font-weight: 700; }}
          .number {{ color: {ink}; font-family: monospace; font-size: 22px; font-weight: 700; }}",
         ground = t.ground,
         ink = t.ink,
@@ -133,5 +139,13 @@ mod tests {
         // every other chosen control reads in ink or the muted wash, never gold
         assert!(css.contains("button.quiet:checked { background: #F5E6C8"));
         assert!(css.contains("switch:checked { background: #8A7434"));
+    }
+
+    #[test]
+    fn a_checked_button_label_is_not_the_button_color() {
+        // label {{ color: ink }} also matched the label inside a button, so a quiet checked
+        // button (ink background) drew its word in ink: blank.
+        let css = css(&from_map(&parse(ORMUS_SUN)));
+        assert!(css.contains("button:checked label { color: #090A16"));
     }
 }

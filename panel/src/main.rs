@@ -1,17 +1,20 @@
 mod status;
 mod store;
+mod takes;
 mod theme;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gtk4::glib::{self, ControlFlow};
 use gtk4::prelude::*;
 use gtk4::{
     gio, Align, Application, ApplicationWindow, Box, Button, CssProvider, Entry, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Separator, Switch,
-    TextView, ToggleButton, WrapMode,
+    ListBoxRow, Notebook, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode,
+    Separator, Switch, ToggleButton,
 };
 
 use store::Express;
@@ -28,8 +31,8 @@ fn build(app: &Application) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Voice Flow")
-        .default_width(920)
-        .default_height(680)
+        .default_width(960)
+        .default_height(760)
         .build();
 
     let css = CssProvider::new();
@@ -103,43 +106,329 @@ fn build(app: &Application) {
     root.append(&controls_row());
     root.append(&actions_row());
 
-    root.append(&section("Last paste"));
-    let paste_view = TextView::new();
-    paste_view.set_editable(false);
-    paste_view.set_cursor_visible(false);
-    paste_view.set_wrap_mode(WrapMode::Word);
-    paste_view.set_left_margin(10);
-    paste_view.set_right_margin(10);
-    paste_view.set_top_margin(8);
-    paste_view.set_bottom_margin(8);
-    let paste_buf = paste_view.buffer();
-    paste_buf.set_text(&store::load_last_paste(&store::last_paste_path()));
-    let paste_scroll = ScrolledWindow::builder()
-        .child(&paste_view)
-        .hscrollbar_policy(PolicyType::Never)
-        .min_content_height(120)
-        .vexpand(false)
-        .build();
-    root.append(&paste_scroll);
-    let paste_path = store::last_paste_path();
-    glib::timeout_add_local(Duration::from_millis(800), move || {
-        let text = store::load_last_paste(&paste_path);
-        let current = paste_buf.text(&paste_buf.start_iter(), &paste_buf.end_iter(), false);
-        if current.as_str() != text {
-            paste_buf.set_text(&text);
-        }
-        ControlFlow::Continue
-    });
-
+    // The takes first: every dictation, newest first, one click to copy. The dictionary and
+    // the substitutions are the second tab.
+    let book = Notebook::new();
+    book.set_vexpand(true);
+    book.append_page(&takes_page(), Some(&Label::new(Some("Takes"))));
     let columns = Box::new(Orientation::Horizontal, 16);
     columns.set_vexpand(true);
+    columns.set_margin_top(10);
     columns.append(&dictionary_column());
     columns.append(&Separator::new(Orientation::Vertical));
     columns.append(&substitution_column());
-    root.append(&columns);
+    book.append_page(&columns, Some(&Label::new(Some("Dictionary"))));
+    root.append(&book);
 
     window.set_child(Some(&root));
     window.present();
+}
+
+/// At most this many takes are drawn; the search reaches all of them, the web page pages them.
+const TAKES_SHOWN: usize = 200;
+
+/// Search, a filter, a count, Copy last take, then the takes newest first. Redrawn when the log
+/// changes (checked every 1.5 s), the search changes, or the filter changes.
+fn takes_page() -> Box {
+    let page = Box::new(Orientation::Vertical, 8);
+    page.set_margin_top(10);
+
+    let bar = Box::new(Orientation::Horizontal, 8);
+    let search = SearchEntry::new();
+    search.set_placeholder_text(Some("Search what you said"));
+    search.set_hexpand(true);
+    bar.append(&search);
+    let kind = Rc::new(Cell::new("all"));
+    let mut group: Option<ToggleButton> = None;
+    let mut kind_buttons = Vec::new();
+    for (caption, value) in [
+        ("All", "all"),
+        ("On the clipboard", "clipboard"),
+        ("Dropped", "dropped"),
+    ] {
+        let button = ToggleButton::with_label(caption);
+        button.add_css_class("quiet");
+        if let Some(first) = &group {
+            button.set_group(Some(first));
+        } else {
+            button.set_active(true);
+            group = Some(button.clone());
+        }
+        bar.append(&button);
+        kind_buttons.push((button, value));
+    }
+    let count = Label::new(None);
+    count.add_css_class("muted");
+    bar.append(&count);
+    let copy_last = Button::with_label("Copy last take");
+    bar.append(&copy_last);
+    page.append(&bar);
+
+    let list = ListBox::new();
+    list.set_selection_mode(SelectionMode::None);
+    list.add_css_class("takes");
+    let scroll = ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .hscrollbar_policy(PolicyType::Never)
+        .build();
+    page.append(&scroll);
+
+    let history = store::data_dir().join("history.jsonl");
+    let last: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let draw = {
+        let (list, search, count, kind, last, history) = (
+            list.clone(),
+            search.clone(),
+            count.clone(),
+            kind.clone(),
+            last.clone(),
+            history.clone(),
+        );
+        Rc::new(move || {
+            let all = takes::parse(&std::fs::read_to_string(&history).unwrap_or_default());
+            let last_paste = store::load_last_paste(&store::last_paste_path());
+            *last.borrow_mut() = all
+                .first()
+                .map(|t| t.best_text().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| last_paste.clone());
+            let query = search.text().to_string();
+            let want = kind.get();
+            let hits: Vec<&takes::Take> = all
+                .iter()
+                .filter(|t| match want {
+                    "clipboard" => t.outcome == "clipboard",
+                    "dropped" => t.outcome == "dropped",
+                    _ => true,
+                })
+                .filter(|t| t.matches(&query))
+                .collect();
+            count.set_text(&if query.trim().is_empty() && want == "all" {
+                format!("{} takes", all.len())
+            } else {
+                format!("{} of {} takes", hits.len(), all.len())
+            });
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+            let (today, yesterday) = (status::local_date(), status::yesterday());
+            // With the text off, the takes carry counts only: the last text that landed comes first.
+            if !all.iter().any(|t| !t.text.is_empty()) && !last_paste.is_empty() && want == "all" {
+                list.append(&paste_row(&last_paste));
+            }
+            for t in hits.iter().take(TAKES_SHOWN) {
+                list.append(&take_row(t, &today, &yesterday));
+            }
+            if hits.is_empty() {
+                let none = Label::new(Some(if all.is_empty() {
+                    "No takes yet. Press Super+H to dictate."
+                } else {
+                    "No take matches."
+                }));
+                none.add_css_class("muted");
+                none.set_margin_top(16);
+                list.append(&none);
+            } else if hits.len() > TAKES_SHOWN {
+                let more = Label::new(Some(&format!(
+                    "{} older takes: search for them, or open the web page.",
+                    hits.len() - TAKES_SHOWN
+                )));
+                more.add_css_class("muted");
+                more.set_margin_top(8);
+                list.append(&more);
+            }
+        })
+    };
+    draw();
+
+    {
+        let draw = draw.clone();
+        search.connect_search_changed(move |_| draw());
+    }
+    for (button, value) in kind_buttons {
+        let (draw, kind) = (draw.clone(), kind.clone());
+        button.connect_toggled(move |b| {
+            if b.is_active() {
+                kind.set(value);
+                draw();
+            }
+        });
+    }
+    copy_last.connect_clicked(move |b| copy(b, &last.borrow()));
+
+    // Redraw only when the log changed: a redraw clears a selection in progress.
+    let stamp = |p: &std::path::Path| {
+        std::fs::metadata(p)
+            .ok()
+            .map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+    };
+    let seen = Cell::new(stamp(&history));
+    glib::timeout_add_local(Duration::from_millis(1500), move || {
+        let now = stamp(&history);
+        if now != seen.get() {
+            seen.set(now);
+            draw();
+        }
+        ControlFlow::Continue
+    });
+    page
+}
+
+fn take_label(text: &str) -> Label {
+    let label = Label::new(Some(text));
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    label.set_xalign(0.0);
+    label.set_halign(Align::Fill);
+    label.set_selectable(true);
+    label
+}
+
+fn day_label(day: &str, today: &str, yesterday: &str) -> String {
+    if day == today {
+        "Today".into()
+    } else if day == yesterday {
+        "Yesterday".into()
+    } else {
+        day.into()
+    }
+}
+
+/// One take: when and how, the words (or why it was dropped and what was heard), Copy.
+fn take_row(t: &takes::Take, today: &str, yesterday: &str) -> ListBoxRow {
+    let line = Box::new(Orientation::Horizontal, 12);
+    line.set_margin_top(8);
+    line.set_margin_bottom(8);
+    line.set_margin_start(10);
+    line.set_margin_end(10);
+    let col = Box::new(Orientation::Vertical, 4);
+    col.set_hexpand(true);
+    let how = match t.outcome.as_str() {
+        "clipboard" => "on the clipboard",
+        other => other,
+    };
+    let words = if t.outcome == "dropped" {
+        String::new()
+    } else {
+        format!(" · {} words", t.words)
+    };
+    let meta = Label::new(Some(&format!(
+        "{} {} · {how}{words}",
+        day_label(t.day(), today, yesterday),
+        t.time()
+    )));
+    meta.add_css_class("muted");
+    meta.set_halign(Align::Start);
+    col.append(&meta);
+
+    let buttons = Box::new(Orientation::Vertical, 6);
+    buttons.set_valign(Align::Start);
+    if t.outcome == "dropped" {
+        let reason = Label::new(Some(&format!(
+            "Dropped: {}{}",
+            t.dropped,
+            if t.raw.is_empty() {
+                " · nothing was kept"
+            } else {
+                ""
+            }
+        )));
+        reason.add_css_class("warn");
+        reason.set_halign(Align::Start);
+        col.append(&reason);
+        if !t.raw.is_empty() {
+            let heard = take_label(&t.raw);
+            heard.add_css_class("heard");
+            col.append(&heard);
+            buttons.append(&copy_button("Copy what was heard", &t.raw));
+        }
+    } else if !t.text.is_empty() {
+        col.append(&take_label(&t.text));
+        buttons.append(&copy_button("Copy", &t.text));
+        if !t.raw.is_empty() {
+            let heard = Label::new(Some("Heard, before the clean-up:"));
+            heard.add_css_class("muted");
+            heard.set_halign(Align::Start);
+            col.append(&heard);
+            let raw = take_label(&t.raw);
+            raw.add_css_class("heard");
+            col.append(&raw);
+            buttons.append(&copy_button("Copy heard", &t.raw));
+        }
+    } else {
+        let none = Label::new(Some("Words not kept (counts only when this take ran)."));
+        none.add_css_class("muted");
+        none.set_halign(Align::Start);
+        col.append(&none);
+    }
+    line.append(&col);
+    line.append(&buttons);
+    let row = ListBoxRow::new();
+    row.set_activatable(false);
+    row.set_child(Some(&line));
+    row
+}
+
+fn paste_row(text: &str) -> ListBoxRow {
+    let line = Box::new(Orientation::Horizontal, 12);
+    line.set_margin_top(8);
+    line.set_margin_bottom(8);
+    line.set_margin_start(10);
+    line.set_margin_end(10);
+    let col = Box::new(Orientation::Vertical, 4);
+    col.set_hexpand(true);
+    let meta = Label::new(Some("The last text that landed"));
+    meta.add_css_class("muted");
+    meta.set_halign(Align::Start);
+    col.append(&meta);
+    col.append(&take_label(text));
+    line.append(&col);
+    let copy = copy_button("Copy", text);
+    copy.set_valign(Align::Start);
+    line.append(&copy);
+    let row = ListBoxRow::new();
+    row.set_activatable(false);
+    row.set_child(Some(&line));
+    row
+}
+
+fn copy_button(caption: &'static str, text: &str) -> Button {
+    let button = Button::with_label(caption);
+    let text = text.to_string();
+    button.connect_clicked(move |b| copy(b, &text));
+    button
+}
+
+/// wl-copy holds the selection after the panel closes (a GTK clipboard ends with its window on
+/// Wayland); GTK's own clipboard when wl-copy is not there. The button says it worked.
+fn copy(button: &Button, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let held = Command::new("wl-copy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .and_then(|mut child| {
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(text.as_bytes())?;
+            }
+            child.wait()
+        })
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !held {
+        button.clipboard().set_text(text);
+    }
+    let was = button.label().map(|l| l.to_string()).unwrap_or_default();
+    if was == "Copied" {
+        return;
+    }
+    button.set_label("Copied");
+    let b = button.clone();
+    glib::timeout_add_local_once(Duration::from_millis(1500), move || b.set_label(&was));
 }
 
 fn section(text: &str) -> Label {
@@ -348,9 +637,11 @@ fn numbers_row(state: &Label) -> Box {
     let (dictations, dictations_v) = number("dictations today");
     let (words, words_v) = number("words today");
     let (speed, speed_v) = number("avg transcribe");
+    let (dropped, dropped_v) = number("dropped today");
     row.append(&dictations);
     row.append(&words);
     row.append(&speed);
+    row.append(&dropped);
     let engine = Label::new(Some("engine · —"));
     engine.add_css_class("muted");
     engine.set_halign(Align::End);
@@ -361,11 +652,16 @@ fn numbers_row(state: &Label) -> Box {
     let history = store::data_dir().join("history.jsonl");
     let backend = store::data_dir().join("backend.state");
     let refresh = {
-        let (dictations_v, words_v, speed_v) =
-            (dictations_v.clone(), words_v.clone(), speed_v.clone());
+        let (dictations_v, words_v, speed_v, dropped_v) = (
+            dictations_v.clone(),
+            words_v.clone(),
+            speed_v.clone(),
+            dropped_v.clone(),
+        );
         move || {
             let t = status::read_today(&history);
             dictations_v.set_text(&t.dictations.to_string());
+            dropped_v.set_text(&t.dropped.to_string());
             words_v.set_text(&t.words.to_string());
             speed_v.set_text(
                 &t.avg_ms
@@ -397,7 +693,10 @@ fn numbers_row(state: &Label) -> Box {
             glib::spawn_future_local(async move {
                 let hosts = status::read_hosts();
                 let probe_hosts = hosts.clone();
-                let up = gio::spawn_blocking(move || status::reachable(&probe_hosts)).await.ok().flatten();
+                let up = gio::spawn_blocking(move || status::reachable(&probe_hosts))
+                    .await
+                    .ok()
+                    .flatten();
                 engine.set_text(&format!(
                     "engine · last {} · {}",
                     status::backend_label(last.trim(), &hosts),
@@ -490,14 +789,14 @@ fn controls_row() -> Box {
     row
 }
 
-/// Dictate and Agent run voice-flow as the key bind does; Analytics opens
-/// the web page; App profiles opens the terminal list in the editor.
+/// Dictate and Agent run voice-flow as the key bind does; Web page opens
+/// the take list and the numbers in the browser; App profiles opens the terminal list in the editor.
 fn actions_row() -> Box {
     let row = Box::new(Orientation::Horizontal, 8);
     for (caption, command) in [
         ("Dictate · Super+H", vec!["voice-flow"]),
         ("Agent", vec!["voice-flow", "agent"]),
-        ("Analytics", vec!["voice-flow-web"]),
+        ("Web page", vec!["voice-flow-web"]),
     ] {
         let button = Button::with_label(caption);
         button.connect_clicked(move |_| {

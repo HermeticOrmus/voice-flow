@@ -14,15 +14,27 @@ use std::time::Duration;
 pub fn hosts(conf: &HashMap<String, String>) -> Vec<(String, String)> {
     let names: HashMap<&str, &str> = conf
         .get("VOICE_HOST_NAMES")
-        .map(|v| v.split(';').filter_map(|p| p.split_once('=')).map(|(h, n)| (h.trim(), n.trim())).collect())
+        .map(|v| {
+            v.split(';')
+                .filter_map(|p| p.split_once('='))
+                .map(|(h, n)| (h.trim(), n.trim()))
+                .collect()
+        })
         .unwrap_or_default();
-    let order = conf.get("VOICE_PASTE_REMOTE_HOSTS").map(String::as_str).filter(|v| !v.trim().is_empty());
+    let order = conf
+        .get("VOICE_PASTE_REMOTE_HOSTS")
+        .map(String::as_str)
+        .filter(|v| !v.trim().is_empty());
     order
         .unwrap_or("127.0.0.1:8093")
         .split_whitespace()
         .map(|h| {
             let name = names.get(h).map(|n| n.to_string()).unwrap_or_else(|| {
-                if h.starts_with("127.") || h.starts_with("localhost") { "this machine".into() } else { h.into() }
+                if h.starts_with("127.") || h.starts_with("localhost") {
+                    "this machine".into()
+                } else {
+                    h.into()
+                }
             });
             (h.to_string(), name)
         })
@@ -96,29 +108,32 @@ pub fn reachable(hosts: &[(String, String)]) -> Option<String> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Today {
     pub dictations: usize,
+    /// Takes that landed nothing (silent, junk, empty, hallucination, no engine).
+    pub dropped: usize,
     pub words: u64,
     pub avg_ms: Option<u64>,
 }
 
-fn field_u64(line: &str, key: &str) -> Option<u64> {
-    let start = line.find(&format!("\"{key}\":"))? + key.len() + 3;
-    let digits: String = line[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
-}
-
-/// Rows of history.jsonl whose timestamp starts with `date` (YYYY-MM-DD).
+/// Rows of history.jsonl whose timestamp starts with `date` (YYYY-MM-DD), read as JSON: the
+/// phone's API writes `"ts": "` with a space, the desktop without. A dropped take is counted on
+/// its own, not as a dictation.
 pub fn today(history: &str, date: &str) -> Today {
-    let prefix = format!("\"ts\":\"{date}");
     let mut t = Today::default();
     let mut ms_total = 0u64;
     let mut ms_rows = 0u64;
-    for line in history.lines().filter(|l| l.contains(&prefix)) {
+    for v in history
+        .lines()
+        .filter(|l| l.contains(date))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["ts"].as_str().is_some_and(|ts| ts.starts_with(date)))
+    {
+        if v["dropped"].as_str().is_some_and(|d| !d.is_empty()) {
+            t.dropped += 1;
+            continue;
+        }
         t.dictations += 1;
-        t.words += field_u64(line, "words").unwrap_or(0);
-        if let Some(ms) = field_u64(line, "transcribe_ms") {
+        t.words += v["words"].as_u64().unwrap_or(0);
+        if let Some(ms) = v["transcribe_ms"].as_u64() {
             ms_total += ms;
             ms_rows += 1;
         }
@@ -130,6 +145,15 @@ pub fn today(history: &str, date: &str) -> Today {
 pub fn local_date() -> String {
     Command::new("date")
         .arg("+%F")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn yesterday() -> String {
+    Command::new("date")
+        .args(["-d", "yesterday", "+%F"])
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -156,15 +180,27 @@ mod tests {
     }
 
     fn conf(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn hosts_come_from_the_conf_and_default_to_this_machine() {
-        assert_eq!(hosts(&conf(&[])), vec![("127.0.0.1:8093".to_string(), "this machine".to_string())]);
+        assert_eq!(
+            hosts(&conf(&[])),
+            vec![("127.0.0.1:8093".to_string(), "this machine".to_string())]
+        );
         let named = conf(&[
-            ("VOICE_PASTE_REMOTE_HOSTS", "127.0.0.1:8093 192.0.2.7:8093 198.51.100.4:8093"),
-            ("VOICE_HOST_NAMES", "192.0.2.7:8093=the server;127.0.0.1:8093=desk"),
+            (
+                "VOICE_PASTE_REMOTE_HOSTS",
+                "127.0.0.1:8093 192.0.2.7:8093 198.51.100.4:8093",
+            ),
+            (
+                "VOICE_HOST_NAMES",
+                "192.0.2.7:8093=the server;127.0.0.1:8093=desk",
+            ),
         ]);
         let names: Vec<String> = hosts(&named).into_iter().map(|(_, n)| n).collect();
         assert_eq!(names, ["desk", "the server", "198.51.100.4:8093"]);
@@ -174,8 +210,14 @@ mod tests {
     fn backend_names() {
         let hs = hosts(&conf(&[("VOICE_HOST_NAMES", "127.0.0.1:8093=desk")]));
         assert_eq!(backend_label("remote 127.0.0.1:8093", &hs), "desk");
-        assert_eq!(backend_label("remote 198.51.100.9:8093", &hs), "198.51.100.9:8093");
-        assert_eq!(backend_label("local base.en", &hs), "local fallback (base.en)");
+        assert_eq!(
+            backend_label("remote 198.51.100.9:8093", &hs),
+            "198.51.100.9:8093"
+        );
+        assert_eq!(
+            backend_label("local base.en", &hs),
+            "local fallback (base.en)"
+        );
         assert_eq!(backend_label("", &hs), "—");
     }
 
@@ -191,10 +233,25 @@ mod tests {
             t,
             Today {
                 dictations: 2,
+                dropped: 0,
                 words: 286,
                 avg_ms: Some(1474)
             }
         );
         assert_eq!(today(history, "2026-10-28"), Today::default());
+    }
+
+    #[test]
+    fn a_dropped_take_is_not_a_dictation() {
+        let history = "\
+{\"ts\":\"2026-12-04T09:00:00-06:00\",\"words\":5,\"method\":\"paste\",\"transcribe_ms\":1000,\"diverted\":0,\"text\":\"say \\\"dropped\\\":\\\"x\\\" here\"}
+{\"ts\":\"2026-12-04T09:01:00-06:00\",\"words\":0,\"method\":\"dropped\",\"transcribe_ms\":3000,\"diverted\":0,\"dropped\":\"junk -5.9\"}
+{\"ts\": \"2026-12-04T09:02:00-06:00\", \"words\": 2, \"method\": \"api\", \"transcribe_ms\": 2000, \"diverted\": false, \"dropped\": \"\"}
+";
+        let t = today(history, "2026-12-04");
+        assert_eq!(
+            (t.dictations, t.dropped, t.words, t.avg_ms),
+            (2, 1, 7, Some(1500))
+        );
     }
 }

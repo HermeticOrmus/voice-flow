@@ -1,0 +1,121 @@
+//! The take list: every line of history.jsonl, newest first. A take carries the text that landed
+//! and what whisper heard (both only with VOICE_FLOW_LOG_TEXT=1), or why it was dropped.
+
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Take {
+    /// `date --iso-8601=seconds`
+    pub ts: String,
+    /// typed, pasted, clipboard, dropped, phone (or the method as written)
+    pub outcome: String,
+    pub words: u64,
+    pub dropped: String,
+    pub text: String,
+    pub raw: String,
+}
+
+impl Take {
+    /// "2026-12-04" and "09:15" from the timestamp.
+    pub fn day(&self) -> &str {
+        self.ts.get(..10).unwrap_or("")
+    }
+    pub fn time(&self) -> &str {
+        self.ts.get(11..16).unwrap_or("")
+    }
+
+    /// The words to copy: what landed, or for a dropped take what was heard.
+    pub fn best_text(&self) -> &str {
+        if self.text.is_empty() {
+            &self.raw
+        } else {
+            &self.text
+        }
+    }
+
+    /// Every word of the search, in any order, in the text, what was heard, or the drop reason.
+    pub fn matches(&self, query: &str) -> bool {
+        let hay = format!("{} {} {}", self.text, self.raw, self.dropped).to_lowercase();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| hay.contains(w))
+    }
+}
+
+fn outcome(v: &Value) -> String {
+    if v["dropped"].as_str().is_some_and(|d| !d.is_empty()) {
+        return "dropped".into();
+    }
+    if matches!(&v["diverted"], Value::Bool(true)) || v["diverted"].as_u64() == Some(1) {
+        return "clipboard".into();
+    }
+    match v["method"].as_str().unwrap_or("") {
+        "type" => "typed".into(),
+        "paste" => "pasted".into(),
+        "clipboard-divert" => "clipboard".into(),
+        "api" => "phone".into(),
+        "" => "take".into(),
+        other => other.into(),
+    }
+}
+
+/// Every take of the log, newest first. A line that is not a JSON object is skipped.
+pub fn parse(history: &str) -> Vec<Take> {
+    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    let mut out: Vec<Take> = history
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(Value::is_object)
+        .map(|v| Take {
+            ts: s(&v, "ts"),
+            outcome: outcome(&v),
+            words: v["words"].as_u64().unwrap_or(0),
+            dropped: s(&v, "dropped"),
+            text: s(&v, "text"),
+            raw: s(&v, "raw"),
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOG: &str = r#"{"ts":"2026-12-01T09:00:00-05:00","words":3,"method":"paste","diverted":0,"text":"deploy the gateway"}
+{"ts":"2026-12-02T10:00:00-05:00","words":4,"method":"clipboard-divert","diverted":1,"text":"the words that missed","raw":"um the words that missed"}
+not json
+[1,2]
+{"ts":"2026-12-03T11:00:00-05:00","words":0,"method":"dropped","diverted":0,"dropped":"junk -5.9","raw":"what the room said"}
+{"ts":"2026-12-04T12:00:00-05:00","words":2,"method":"api","diverted":false,"dropped":"","text":"from the phone"}
+"#;
+
+    #[test]
+    fn newest_first_with_the_outcome() {
+        let t = parse(LOG);
+        let got: Vec<&str> = t.iter().map(|x| x.outcome.as_str()).collect();
+        assert_eq!(got, ["phone", "dropped", "clipboard", "pasted"]);
+        assert_eq!((t[0].day(), t[0].time()), ("2026-12-04", "12:00"));
+    }
+
+    #[test]
+    fn a_dropped_take_offers_what_was_heard() {
+        let t = parse(LOG);
+        assert_eq!(t[1].dropped, "junk -5.9");
+        assert_eq!(t[1].best_text(), "what the room said");
+        assert_eq!(t[2].best_text(), "the words that missed");
+    }
+
+    #[test]
+    fn a_search_needs_every_word_and_reads_the_heard_words() {
+        let t = parse(LOG);
+        let hits = |q: &str| t.iter().filter(|x| x.matches(q)).count();
+        assert_eq!(hits("ROOM"), 1);
+        assert_eq!(hits("missed words"), 1);
+        assert_eq!(hits("junk"), 1);
+        assert_eq!(hits("nothing like this"), 0);
+        assert_eq!(hits(""), 4);
+    }
+}

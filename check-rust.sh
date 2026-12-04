@@ -10,6 +10,14 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --workspace
+# The panel has its own lockfile and needs the GTK4 development files.
+if pkg-config --exists gtk4; then
+    cargo fmt --manifest-path panel/Cargo.toml -- --check
+    cargo clippy --manifest-path panel/Cargo.toml --all-targets -- -D warnings
+    cargo test --manifest-path panel/Cargo.toml
+else
+    echo "check-rust: panel skipped, no gtk4 development files" >&2
+fi
 for t in voice_flow engine hosts; do
     VF_IMPL=rust python3 -m unittest discover -s tests -p "test_$t.py"
 done
