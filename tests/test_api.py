@@ -243,6 +243,12 @@ class Api(unittest.TestCase):
         self.assertNotIn("text", line)  # nothing landed
         self.assertTrue(line["raw"])  # what the gate dropped, to grab if it was wrong
 
+    def test_a_new_take_log_is_the_owners_only(self):
+        self.start()
+        self.call("POST", "/v1/dictate", self.wav(), "audio/wav")
+        log = self.tmp / "data" / "ormus-voice" / "history.jsonl"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
     def test_a_take_with_no_engine_has_a_line(self):
         self.start(engine_up=False)
         self.call("POST", "/v1/dictate", self.wav(), "audio/wav")

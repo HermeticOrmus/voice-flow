@@ -118,7 +118,9 @@ RAW_FILE="$STATE_DIR/last-raw"
 keep_raw() {
     [ -n "${VOICE_PASTE_REPORT_DIR:-}" ] && return 0
     [ -n "$1" ] || return 0
-    (umask 077; printf '%s' "$1" > "$RAW_FILE") 2>/dev/null || true
+    # A new file every time (noclobber after rm): never through an old file or a link, always 600.
+    rm -f "$RAW_FILE"
+    (umask 077; set -C; printf '%s' "$1" > "$RAW_FILE") 2>/dev/null || true
 }
 # voice-flow-api sets VOICE_PASTE_REPORT_DIR: one small file per fact (raw, engine,
 # transcribe_ms, rewrite_ms, rewrite) for the caller to read. Unset = Super+H, nothing written.

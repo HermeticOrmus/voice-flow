@@ -110,7 +110,9 @@ def history_log(style: str, out: dict, ms_total: int, rewrite_on: bool) -> None:
             rec["raw"] = raw
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as f:
+        # 0o600 for a new log: it can hold words. An old one keeps its mode.
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass

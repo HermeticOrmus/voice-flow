@@ -259,6 +259,25 @@ class TakeLog(unittest.TestCase):
         self.assertEqual(row["method"], "dropped")
         self.assertTrue(row["dropped"])
 
+    def test_an_engine_that_fails_early_never_shows_the_last_takes_words(self):
+        """The engine can exit before it clears its files (a missing model, a double press, a
+        crash): the take log must not show the previous take's words or reason."""
+        self.conf.write_text("VOICE_FLOW_LOG_TEXT=1\n")
+        state = self.tmp / "run" / "ormus-voice"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "last-raw").write_text("words of an earlier take")
+        (state / "last-drop").write_text("junk -5.9")
+        self.env["STUB_TEXT"] = ""
+        dictate(self.env)
+        [row] = self.rows()
+        self.assertNotIn("raw", row)
+        self.assertEqual(row["dropped"], "no text")
+
+    def test_a_new_take_log_is_the_owners_only(self):
+        dictate(self.env)
+        log = self.tmp / "data" / "ormus-voice" / "history.jsonl"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
     def test_the_rewrite_keeps_the_heard_words_beside_the_text(self):
         self.conf.write_text("VOICE_FLOW_LOG_TEXT=1\n")
         self.env["STUB_RAW"] = "um so these words are long enough that voice flow pastes them"

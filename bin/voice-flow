@@ -214,9 +214,11 @@ history_log() {  # $1=text $2=method $3=diverted(0|1) $4=start-epoch $5=end-epoc
     # Transcript text is logged ONLY when explicitly enabled
     # (VOICE_FLOW_LOG_TEXT=1 in the conf) — counts-only by default.
     # A dropped take names its reason; nothing landed, so it has no text.
+    # The reasons are a fixed set of words and numbers, so they need no jq: a
+    # dropped take is never counted as a dictation for want of it.
     local drop_field="" text_field="" raw_field=""
-    if [ -n "$dropped" ] && command -v jq >/dev/null 2>&1; then
-        drop_field=",\"dropped\":$(printf '%s' "$dropped" | jq -Rs . 2>/dev/null || echo '"unknown"')"
+    if [ -n "$dropped" ]; then
+        drop_field=",\"dropped\":\"$(printf '%s' "$dropped" | tr -cd 'A-Za-z0-9 ._-')\""
     fi
     if [ "${VOICE_FLOW_LOG_TEXT:-0}" = "1" ] && command -v jq >/dev/null 2>&1; then
         [ -z "$dropped" ] && text_field=",\"text\":$(printf '%s' "$text" | jq -Rs . 2>/dev/null || echo '""')"
@@ -226,9 +228,10 @@ history_log() {  # $1=text $2=method $3=diverted(0|1) $4=start-epoch $5=end-epoc
             raw_field=",\"raw\":$(printf '%s' "$raw" | jq -Rs . 2>/dev/null || echo '""')"
         fi
     fi
-    printf '{"ts":"%s","words":%s,"chars":%s,"model":"%s","method":"%s","rewrite":%s,"transcribe_ms":%s,"diverted":%s%s%s%s}\n' \
+    # umask 077: a new log is the owner's only (it can hold words); an old one keeps its mode.
+    (umask 077; printf '{"ts":"%s","words":%s,"chars":%s,"model":"%s","method":"%s","rewrite":%s,"transcribe_ms":%s,"diverted":%s%s%s%s}\n' \
         "$ts" "${words:-0}" "$chars" "$VOICE_PASTE_MODEL" "$method" "$rewrite" "${ms:-0}" "$diverted" "$drop_field" "$text_field" "$raw_field" \
-        >> "$HISTORY_LOG" 2>/dev/null || true
+        >> "$HISTORY_LOG") 2>/dev/null || true
 }
 
 # Per-app rewrite profiles. The focused app decides how the transcript
@@ -333,6 +336,10 @@ fi
 # before/after and divert to the clipboard if it moved.
 focus_before="$(focus_id)"
 
+# The engine clears these at the start of a transcription, but it can exit
+# before that (a missing model, a double press, a crash): clear them here, so
+# a failed take never shows the previous take's words or reason.
+rm -f "$STATE_DIR/last-raw" "$STATE_DIR/last-drop"
 t0="$(date +%s.%N)"
 text="$(VOICE_PASTE_PHASE=stop whisper-paste 2>/dev/null || true)"
 t1="$(date +%s.%N)"

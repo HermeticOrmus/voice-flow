@@ -171,6 +171,11 @@ impl Flow {
         // The focus before the (blocking) transcription: the 1-3 s of "thinking" is the only
         // window in which the person can switch apps, and ydotool types into whatever has focus.
         let focus_before = vf_inject::focus_id();
+        // The engine clears these at the start of a transcription, but it can exit before that (a
+        // missing model, a double press, a crash): clear them here, so a failed take never shows
+        // the previous take's words or reason.
+        let _ = fs::remove_file(self.dirs.state.join("last-raw"));
+        let _ = fs::remove_file(self.dirs.state.join("last-drop"));
         let t0 = Instant::now();
         let text = self.engine("stop", true);
         let ms = t0.elapsed().as_millis() as u64;
@@ -294,7 +299,14 @@ impl Flow {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        // 0o600 for a new log: it can hold words. An old one keeps its mode.
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+        {
             let _ = writeln!(f, "{line}");
         }
     }
