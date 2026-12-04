@@ -419,7 +419,7 @@ details.heard .in{display:flex;gap:12px;align-items:flex-start;margin-top:8px;pa
 details.heard .in .txt{flex:1;color:var(--mfg)}
 /* the last take */
 #last{padding:20px;grid-template-columns:136px minmax(0,1fr) auto}
-#last>.mut{grid-column:1/-1}
+#last>span.mut{grid-column:1/-1}
 #last .txt{font-size:16px;line-height:1.65;max-height:40vh;overflow:auto}
 /* alerts */
 .alert{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--border);
