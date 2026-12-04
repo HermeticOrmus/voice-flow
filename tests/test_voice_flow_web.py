@@ -232,6 +232,23 @@ class Guard(unittest.TestCase):
         self.assertEqual(launch.stat().st_mode & 0o777, 0o600)
         self.assertIn(f"http://127.0.0.1:{self.port}/?t={self.token}", launch.read_text())
 
+    def test_a_launch_that_loses_the_bind_keeps_the_running_key(self):
+        # Two launches at once: the second sees a closed port, then loses the bind. It must not
+        # write a key that no server holds.
+        stubs = self.tmp / "stubs"
+        stubs.mkdir()
+        (stubs / "xdg-open").write_text("#!/bin/sh\n")
+        (stubs / "xdg-open").chmod(0o755)
+        path, argv, port_open = os.environ["PATH"], sys.argv, self.web.port_open
+        os.environ["PATH"], sys.argv = f"{stubs}:{path}", ["voice-flow-web"]
+        self.web.port_open = lambda: False
+        try:
+            self.web.main()
+        finally:
+            os.environ["PATH"], sys.argv, self.web.port_open = path, argv, port_open
+        token_file = self.tmp / "run" / "ormus-voice" / "web.token"
+        self.assertEqual(token_file.read_text(), self.token)
+
     def test_the_key_is_found_among_other_cookies(self):
         # Cookies on 127.0.0.1 are shared by every port: another app's cookie must not lock us out.
         host = {"Host": f"127.0.0.1:{self.port}"}

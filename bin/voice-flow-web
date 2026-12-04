@@ -817,15 +817,22 @@ def port_open():
 
 def main():
     base = "http://127.0.0.1:%d/" % PORT
+    # The port first, the key after: a launch that loses the bind to another (a double click)
+    # must not write a key that no server holds.
     if "--serve" in sys.argv:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), H)
         make_token()
-        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+        server.serve_forever()
         return
+    server = None
     if not port_open():
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+        except OSError:
+            server = None  # another launch has it: open that one below
+    if server is not None:
         make_token()
-        t = threading.Thread(
-            target=lambda: ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever(),
-            daemon=False)
+        t = threading.Thread(target=server.serve_forever, daemon=False)
         t.start()
         subprocess.Popen(["xdg-open", launch_file(TOKEN)])
         t.join()
