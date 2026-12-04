@@ -71,6 +71,30 @@ class WhisperPaste(unittest.TestCase):
         self.assertEqual((self.tmp / "run" / "ormus-voice" / "last-drop").read_text(), "empty")
         self.assertEqual(sorted(p.name for p in scratch.iterdir()), [])
 
+    def test_the_heard_words_wait_in_last_raw_for_the_owner_only(self):
+        """last-raw holds the transcript before substitutions and the rewrite, mode 600."""
+        self.env["STUB_CURL_OUT"] = "  Hello there.  "
+        self.stop()
+        raw = self.tmp / "run" / "ormus-voice" / "last-raw"
+        self.assertEqual(raw.read_text(), "Hello there.")
+        self.assertEqual(raw.stat().st_mode & 0o777, 0o600)
+
+    def test_a_new_take_never_shows_the_old_raw(self):
+        old = self.tmp / "run" / "ormus-voice" / "last-raw"
+        old.write_text("words of an earlier take")
+        self.env["STUB_RMS"] = "0.0010"  # the silence gate: nothing is heard this time
+        self.stop()
+        self.assertFalse(old.exists())
+
+    def test_an_api_take_leaves_super_h_files_alone(self):
+        """voice-flow-api reads its own report dir; last-raw belongs to Super+H."""
+        report = self.tmp / "report"
+        report.mkdir()
+        self.env.update(STUB_CURL_OUT="Hello there.", VOICE_PASTE_REPORT_DIR=str(report))
+        self.stop()
+        self.assertEqual((report / "raw").read_text(), "Hello there.")
+        self.assertFalse((self.tmp / "run" / "ormus-voice" / "last-raw").exists())
+
 
 class VoiceTrain(unittest.TestCase):
     def setUp(self):
@@ -264,6 +288,12 @@ class JunkGate(unittest.TestCase):
         self.env["STUB_RMS"] = "0.0010"
         self.stop(SPANISH)
         self.assertIn("silent", (self.tmp / "run" / "ormus-voice" / "last-drop").read_text())
+
+    def test_a_junk_drop_keeps_what_whisper_heard(self):
+        """The gate can be wrong: the words it dropped wait in last-raw for the take log."""
+        self.stop(JUNK)
+        raw = (self.tmp / "run" / "ormus-voice" / "last-raw").read_text()
+        self.assertIn("Vasime glaha", raw)
 
 
 class TakeLength(unittest.TestCase):

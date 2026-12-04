@@ -55,7 +55,9 @@ STUBS = {
     "hyprctl": r'''n=$(cat "$STUB_LOG/hyprctl.calls" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_LOG/hyprctl.calls"
 addr="${STUB_ADDRESS:-0x1}"; [ "$n" -ge "${STUB_FOCUS_MOVE_AT:-999}" ] && addr="${STUB_ADDRESS2:-0x2}"
 printf '{"address":"%s","class":"%s","fullscreen":0}\n' "$addr" "${STUB_CLASS:-firefox}"''',
-    "ydotool": r'''if [ "$1" = type ]; then cat >> "$STUB_LOG/typed.txt"; fi''',
+    # STUB_YDOTOOL_FAIL=type|key: that subcommand fails, as with a dead ydotoold.
+    "ydotool": r'''if [ "$1" = "${STUB_YDOTOOL_FAIL:-}" ]; then cat >/dev/null; exit 1; fi
+if [ "$1" = type ]; then cat >> "$STUB_LOG/typed.txt"; fi''',
     "wl-copy": r'''cat >> "$STUB_LOG/clipboard.txt"; printf '\n--\n' >> "$STUB_LOG/clipboard.txt"''',
     "wl-paste": r'''printf 'OLD'
 ''',
@@ -63,6 +65,9 @@ printf '{"address":"%s","class":"%s","fullscreen":0}\n' "$addr" "${STUB_CLASS:-f
   start) mkdir -p "$XDG_RUNTIME_DIR/ormus-voice"; : > "$XDG_RUNTIME_DIR/ormus-voice/recording.state" ;;
   stop)  rm -f "$XDG_RUNTIME_DIR/ormus-voice/recording.state"
          printf '%s' "${VOICE_PASTE_REWRITE_COMMAND-unset}" > "$STUB_LOG/rewrite_cmd.txt"
+         # What the real engine leaves for the take log: why a take was dropped, what it heard.
+         [ -n "${STUB_DROP:-}" ] && printf '%s' "$STUB_DROP" > "$XDG_RUNTIME_DIR/ormus-voice/last-drop"
+         [ -n "${STUB_RAW:-}" ] && printf '%s' "$STUB_RAW" > "$XDG_RUNTIME_DIR/ormus-voice/last-raw"
          printf '%s' "${STUB_TEXT:-}" ;;
 esac''',
     # A request body on stdin (--data-binary @-) lands in the same log as the arguments.

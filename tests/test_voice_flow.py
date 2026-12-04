@@ -5,6 +5,7 @@ clipboard and the engine. Run: python3 -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import unittest
@@ -77,9 +78,6 @@ class Inject(unittest.TestCase):
         self.assertIn('"method":"paste"', rows[0])
         self.assertNotIn('"text"', rows[0])  # counts only unless VOICE_FLOW_LOG_TEXT=1
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Express(unittest.TestCase):
@@ -213,3 +211,97 @@ class Forecast(unittest.TestCase):
         self.env.update(STUB_CLASS="firefox", STUB_FOCUS_MOVE_AT="4")
         dictate(self.env)
         self.assertTrue(self.pill_state.read_text().startswith("copied:Ctrl+V "), self.pill_state.read_text())
+
+
+class TakeLog(unittest.TestCase):
+    """Every take leaves a line in history.jsonl, so no words are lost on the way: a dropped take
+    names its reason, a failed injection leaves the words on the clipboard, and with
+    VOICE_FLOW_LOG_TEXT=1 the line keeps what whisper heard beside what landed."""
+
+    def setUp(self):
+        self.tmp = tmpdir()
+        self.env = make_env(self.tmp, VOICE_FLOW_PILL="0", STUB_TEXT=LONG, STUB_CLASS="firefox")
+        conf = self.tmp / "config" / "ormus-voice"
+        conf.mkdir(parents=True)
+        shutil.copy(REPO / "config" / "app-profiles.conf", conf / "app-profiles.conf")
+        self.conf = conf / "voice-flow.conf"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def rows(self) -> list[dict]:
+        path = self.tmp / "data" / "ormus-voice" / "history.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_a_dropped_take_names_its_reason(self):
+        self.env.update(STUB_TEXT="", STUB_DROP="junk -5.92", STUB_RAW="what the room said")
+        r = dictate(self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [row] = self.rows()
+        self.assertEqual(row["method"], "dropped")
+        self.assertEqual(row["dropped"], "junk -5.92")
+        self.assertEqual(row["words"], 0)
+        self.assertNotIn("raw", row)  # counts only unless VOICE_FLOW_LOG_TEXT=1
+        self.assertNotIn("text", row)
+
+    def test_a_dropped_take_keeps_what_was_heard_when_text_is_on(self):
+        self.conf.write_text("VOICE_FLOW_LOG_TEXT=1\n")
+        self.env.update(STUB_TEXT="", STUB_DROP="hallucination", STUB_RAW="thank you thank you")
+        dictate(self.env)
+        [row] = self.rows()
+        self.assertEqual(row["dropped"], "hallucination")
+        self.assertEqual(row["raw"], "thank you thank you")
+
+    def test_a_take_with_no_reason_still_counts_as_dropped(self):
+        self.env["STUB_TEXT"] = ""
+        dictate(self.env)
+        [row] = self.rows()
+        self.assertEqual(row["method"], "dropped")
+        self.assertTrue(row["dropped"])
+
+    def test_the_rewrite_keeps_the_heard_words_beside_the_text(self):
+        self.conf.write_text("VOICE_FLOW_LOG_TEXT=1\n")
+        self.env["STUB_RAW"] = "um so these words are long enough that voice flow pastes them"
+        dictate(self.env)
+        [row] = self.rows()
+        self.assertEqual(row["text"], LONG)
+        self.assertEqual(row["raw"], self.env["STUB_RAW"])
+        self.assertNotIn("dropped", row)
+
+    def test_no_raw_when_it_is_the_text(self):
+        self.conf.write_text("VOICE_FLOW_LOG_TEXT=1\n")
+        self.env["STUB_RAW"] = LONG
+        dictate(self.env)
+        [row] = self.rows()
+        self.assertNotIn("raw", row)
+
+    def test_a_failed_type_leaves_the_words_on_the_clipboard(self):
+        self.env.update(STUB_TEXT="short words", STUB_YDOTOOL_FAIL="type")
+        r = dictate(self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read_log_file(self.env, "clipboard.txt").split("\n--\n")[0], "short words")
+        [row] = self.rows()
+        self.assertEqual(row["method"], "clipboard-divert")
+        self.assertEqual(row["diverted"], 1)
+
+    def test_a_failed_paste_chord_keeps_the_words_on_the_clipboard(self):
+        self.env["STUB_YDOTOOL_FAIL"] = "key"
+        r = dictate(self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        clipboard = read_log_file(self.env, "clipboard.txt").split("\n--\n")
+        self.assertEqual(clipboard[0], LONG)
+        self.assertNotIn("OLD", clipboard)  # the old clipboard never comes back over the words
+        [row] = self.rows()
+        self.assertEqual(row["method"], "clipboard-divert")
+
+    def test_an_unknown_method_still_keeps_the_words(self):
+        self.conf.write_text("VOICE_FLOW_METHOD=telepathy\n")
+        r = dictate(self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(read_log_file(self.env, "clipboard.txt").split("\n--\n")[0], LONG)
+        [row] = self.rows()
+        self.assertEqual(row["method"], "clipboard-divert")
+
+
+if __name__ == "__main__":
+    unittest.main()
