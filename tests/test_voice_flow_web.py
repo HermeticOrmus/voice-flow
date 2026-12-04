@@ -63,6 +63,11 @@ class ConfWriter(unittest.TestCase):
         lines = self.conf.read_text().splitlines()
         self.assertEqual(lines.index("VOICE_FLOW_PILL=0"), 1)  # same place, new value
 
+    def test_an_unset_key_shows_the_value_the_engines_use(self):
+        # bin/voice-flow and vf default VOICE_FLOW_PARTIALS to 1: the page must show that,
+        # not a switch with neither side on.
+        self.assertEqual(self.web.read_conf()["VOICE_FLOW_PARTIALS"], "1")
+
     def test_a_fresh_conf_is_written(self):
         cfg = self.web.read_conf()
         self.web.write_conf(cfg)

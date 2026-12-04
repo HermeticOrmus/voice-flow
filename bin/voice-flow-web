@@ -206,7 +206,7 @@ def training():
 def read_conf():
     cfg = {"VOICE_FLOW_METHOD": "auto", "VOICE_PASTE_MODEL": "medium.en",
            "VOICE_FLOW_REWRITE": "on", "VOICE_FLOW_PILL": "1",
-           "VOICE_FLOW_LOG_TEXT": "0"}
+           "VOICE_FLOW_PARTIALS": "1", "VOICE_FLOW_LOG_TEXT": "0"}
     try:
         with open(CONF) as f:
             for line in f:
@@ -324,135 +324,225 @@ def save_training(body):
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>Ormus Voice</title><style>
-:root{--bg:#0B0B0D;--card:#141318;--card2:#18171C;--edge:#221F1A;--ink:#E8E4DA;--muted:#8A857A;
---gold:#E0B258;--gold2:#D29E3D;--green:#7ABB9A;--copper:#CC6633;--silver:#ADBAC8}
+:root{--bg:#09090b;--card:#0c0c0e;--muted:#18181b;--border:#27272a;--ring:#52525b;
+--fg:#fafafa;--mfg:#a1a1aa;--sub:#71717a;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--info:#60a5fa;
+--sans:"Geist","Inter","IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;
+--mono:"Geist Mono","JetBrains Mono","IBM Plex Mono",ui-monospace,monospace}
 *{box-sizing:border-box;margin:0}
-html{scroll-behavior:smooth;scroll-padding-top:64px}
-body{background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif;max-width:1000px;margin:0 auto;padding:0 24px 80px}
-header{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;align-items:center;gap:18px;
-padding:16px 0 12px;border-bottom:1px solid var(--edge);flex-wrap:wrap}
-h1{font-size:18px;color:var(--gold);letter-spacing:1.5px;font-weight:800}
-nav{display:flex;gap:14px;font-size:13px}
-nav a{color:var(--muted);text-decoration:none}nav a:hover{color:var(--ink)}
-#engine{margin-left:auto;font-size:13px;color:var(--muted)}
-h2{font-size:11px;color:#B6A98A;letter-spacing:1.5px;font-weight:700;margin:30px 0 10px;text-transform:uppercase}
-.row{display:flex;gap:12px;flex-wrap:wrap}
-.card{background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:16px}
-.tile{flex:1;min-width:130px}
-.tile .v{font-size:24px;font-weight:800}
-.tile .l{color:var(--muted);font-size:11px;margin-top:2px}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-.ok{background:var(--green)}.bad{background:var(--copper)}
-table{width:100%;border-collapse:collapse;font-size:13px}
-td,th{padding:7px 10px;text-align:left;border-top:1px solid var(--edge)}
-th{color:var(--muted);font-size:11px;letter-spacing:1px;text-transform:uppercase;border-top:none}
-.mut{color:var(--muted)} .gold{color:var(--gold)}
-button{background:#1B1A1F;color:#C9C3B6;border:1px solid #2A2720;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;font-size:13px}
-button:hover{background:#232027}
-button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
-button.pri{background:var(--gold2);color:#0B0B0D;font-weight:700;border-color:var(--gold2)}
-button.pri:hover{background:var(--gold)}
-button.done{background:var(--green);border-color:var(--green);color:#0B0B0D}
-button.x{padding:2px 8px;font-size:12px}
-input,select{background:#1B1A1F;color:var(--ink);border:1px solid #2A2720;border-radius:8px;padding:6px 10px;font:inherit;font-size:13px}
-.seg{display:inline-flex;border:1px solid #2A2720;border-radius:8px;overflow:hidden}
-.seg button{border:none;border-radius:0}
-.seg button.on{background:var(--gold2);color:#0B0B0D;font-weight:700}
-svg text{fill:var(--muted);font-size:10px}
-#tip{position:fixed;pointer-events:none;background:#1B1A1F;border:1px solid #2A2720;border-radius:8px;
-padding:6px 10px;font-size:12px;display:none;z-index:9}
-.note{color:var(--muted);font-size:12px;margin-top:6px}
-.pair{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-a{color:var(--gold)}
-/* the last take */
-#last{border-color:#3A3224}
-#last .txt{font-size:16px;max-height:40vh;overflow:auto}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{background:var(--bg);color:var(--fg);font:14px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+::selection{background:#3f3f46}
+.wrap{max-width:960px;margin:0 auto;padding:0 24px}
+.mono{font-family:var(--mono)}.mut{color:var(--mfg)}
+/* header */
+header{position:sticky;top:0;z-index:5;background:rgba(9,9,11,.82);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+header .wrap{display:flex;align-items:center;gap:20px;height:56px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.logo{width:24px;height:24px;border-radius:6px;background:var(--fg);color:var(--bg);display:grid;place-items:center}
+.logo svg{width:14px;height:14px}
+nav{display:flex;gap:2px}
+nav a{color:var(--mfg);text-decoration:none;font-size:13px;padding:6px 10px;border-radius:6px;transition:color .15s,background .15s}
+nav a:hover{color:var(--fg);background:var(--muted)}
+#engine{margin-left:auto}
+.pill{display:inline-flex;align-items:center;gap:8px;font:12px var(--mono);color:var(--mfg);border:1px solid var(--border);
+border-radius:999px;padding:3px 10px;white-space:nowrap}
+.pill b{color:var(--fg);font-weight:500}
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none}
+.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.18)}.bad{background:var(--bad);box-shadow:0 0 0 3px rgba(239,68,68,.18)}
+/* sections */
+main.wrap{padding-top:32px;padding-bottom:96px}
+section{margin-top:48px}section:first-child{margin-top:0}
+.sh{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:16px}
+h2{font-size:18px;font-weight:600;letter-spacing:-.02em;line-height:1.3}
+h3{font-size:14px;font-weight:600}
+.desc{color:var(--mfg);font-size:13px;margin-top:2px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:8px}
+.pad{padding:20px}
+/* controls */
+button{font:inherit;font-size:13px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+height:32px;padding:0 12px;border-radius:6px;cursor:pointer;border:1px solid var(--border);background:transparent;color:var(--fg);
+transition:background .15s,border-color .15s,color .15s;white-space:nowrap}
+button:hover{background:var(--muted)}
+button.pri{background:var(--fg);color:var(--bg);border-color:var(--fg)}button.pri:hover{background:#d4d4d8;border-color:#d4d4d8}
+button.ghost{border-color:transparent;color:var(--mfg)}button.ghost:hover{color:var(--fg);background:var(--muted)}
+button.icon{width:28px;height:28px;padding:0}
+button.done,button.done:hover{color:var(--ok)}
+button svg{width:14px;height:14px;flex:none}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+input{font:inherit;font-size:13px;height:36px;background:transparent;color:var(--fg);border:1px solid var(--border);border-radius:6px;
+padding:0 12px;transition:border-color .15s,box-shadow .15s;min-width:0}
+input::placeholder{color:var(--sub)}
+input:focus{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px rgba(82,82,91,.35)}
+input[type=search]::-webkit-search-cancel-button{display:none}
+kbd{font:11px/18px var(--mono);color:var(--mfg);border:1px solid var(--border);background:var(--muted);border-radius:4px;padding:0 5px}
+.tabs{display:inline-flex;background:var(--muted);border-radius:8px;padding:3px;gap:2px}
+.tabs button{height:28px;border:none;background:transparent;color:var(--mfg);padding:0 12px;border-radius:5px}
+.tabs button:hover{color:var(--fg);background:transparent}
+.tabs button.on{background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--border),0 1px 2px rgba(0,0,0,.5)}
 /* the take list */
-.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
-#q{flex:1;min-width:220px;font-size:14px;padding:9px 12px}
-#count{font-size:12px;color:var(--muted)}
-.day{font-size:12px;color:#B6A98A;font-weight:700;margin:18px 0 6px;letter-spacing:.5px}
-.take{display:grid;grid-template-columns:1fr auto;gap:6px 14px;background:var(--card);border:1px solid var(--edge);
-border-radius:10px;padding:12px 14px;margin-bottom:8px}
-.take:hover{border-color:#34302A}
-.meta{grid-column:1/-1;display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted)}
-.meta time{color:var(--ink);font-variant-numeric:tabular-nums}
-.txt{white-space:pre-wrap;word-break:break-word;user-select:text;cursor:text}
-.take.dropped .txt.reason{color:var(--copper)}
-.acts{display:flex;flex-direction:column;gap:6px;align-items:stretch}
-.badge{font-size:11px;padding:1px 7px;border-radius:6px;border:1px solid #2A2720;color:#C9C3B6}
-.b-clipboard{border-color:var(--gold2);color:var(--gold)}
-.b-dropped{border-color:var(--copper);color:var(--copper)}
-.b-phone{border-color:var(--silver);color:var(--silver)}
-details.heard{grid-column:1/-1;font-size:13px;background:var(--card2);border-radius:8px;padding:6px 10px}
-details.heard summary{cursor:pointer;color:var(--muted)}
-details.heard .in{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:6px;align-items:start}
-.off{border-color:var(--gold2)}
-#more{margin:6px auto 0;display:block}
-#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--green);color:#0B0B0D;
-font-weight:700;border-radius:10px;padding:8px 16px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none}
-#toast.on{opacity:1}
-kbd{border:1px solid #2A2720;border-radius:4px;padding:0 5px;font-size:11px;color:var(--muted)}
-@media(max-width:600px){header{position:static}body{padding:0 14px 60px}}
+.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.search{position:relative;flex:1;min-width:240px}
+.search>svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);width:15px;height:15px;color:var(--sub);pointer-events:none}
+.search input{width:100%;padding:0 40px 0 34px}
+.search kbd{position:absolute;right:9px;top:50%;transform:translateY(-50%)}
+#count{font:12px var(--mono);color:var(--sub);white-space:nowrap}
+.list{overflow:hidden}
+.day{font-size:12px;font-weight:500;color:var(--mfg);padding:7px 16px;background:rgba(255,255,255,.025);border-bottom:1px solid var(--border)}
+.take{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:6px 16px;padding:14px 16px;border-bottom:1px solid var(--border);
+transition:background .15s}
+.list .take:last-child{border-bottom:none}
+.list .take:hover{background:rgba(255,255,255,.018)}
+.meta{grid-column:1;grid-row:1/3;display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--mfg)}
+.meta time{font:12px/20px var(--mono);color:var(--fg)}
+.stat{font:11px var(--mono);color:var(--sub);white-space:nowrap}
+.txt{grid-column:2;grid-row:1;white-space:pre-wrap;word-break:break-word;cursor:text}
+.reason{color:#fca5a5}
+.empty{color:var(--sub);padding:40px 16px;text-align:center;font-size:13px}
+.acts{grid-column:3;grid-row:1;display:flex;gap:4px;align-items:flex-start}
+.list .acts{opacity:.6;transition:opacity .15s}.list .take:hover .acts,.list .acts:focus-within{opacity:1}
+.badge{display:inline-flex;align-items:center;gap:6px;width:fit-content;font-size:11px;font-weight:500;line-height:18px;
+border:1px solid var(--border);border-radius:999px;padding:0 8px;color:var(--mfg);white-space:nowrap}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--sub)}
+.b-clipboard::before{background:var(--warn)}.b-dropped::before{background:var(--bad)}.b-phone::before{background:var(--info)}
+.b-typed::before,.b-pasted::before{background:var(--ok)}
+details.heard{grid-column:2/4;grid-row:2;font-size:13px}
+details.heard summary{list-style:none;cursor:pointer;color:var(--sub);display:inline-flex;align-items:center;gap:6px;font-size:12px;
+border-radius:4px}
+details.heard summary:hover{color:var(--mfg)}
+details.heard summary::-webkit-details-marker{display:none}
+details.heard summary::before{content:"";border-left:4px solid currentColor;border-top:4px solid transparent;
+border-bottom:4px solid transparent;transition:transform .15s}
+details.heard[open] summary::before{transform:rotate(90deg)}
+details.heard .in{display:flex;gap:12px;align-items:flex-start;margin-top:8px;padding:10px 12px;background:var(--muted);border-radius:6px}
+details.heard .in .txt{flex:1;color:var(--mfg)}
+/* the last take */
+#last{padding:20px;grid-template-columns:136px minmax(0,1fr) auto}
+#last .txt{font-size:16px;line-height:1.65;max-height:40vh;overflow:auto}
+/* alerts */
+.alert{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--border);
+border-radius:8px;background:var(--card);margin-bottom:12px;font-size:13px;color:var(--mfg)}
+.alert b{color:var(--fg);font-weight:600}
+.alert.warn{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.06)}
+#more{margin:16px auto 0;display:flex}
+#more[hidden]{display:none}
+/* numbers */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile{padding:16px}
+.tile .l{font-size:12px;color:var(--mfg)}
+.tile .v{font-size:24px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:2px}
+.charts{display:grid;grid-template-columns:3fr 2fr;gap:12px;margin-top:12px}
+.chart{padding:20px 20px 12px}
+.chart svg{display:block;margin-top:12px}
+svg text{fill:var(--sub);font:10px var(--mono)}
+svg rect{transition:fill .15s}svg rect:hover{fill:#d4d4d8}
+#tip{position:fixed;pointer-events:none;background:var(--bg);border:1px solid var(--border);border-radius:6px;
+padding:6px 10px;font-size:12px;display:none;z-index:9;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+/* training and settings */
+.grid2{display:grid;grid-template-columns:2fr 3fr;gap:12px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}
+td,th{padding:7px 0;text-align:left;border-top:1px solid var(--border)}
+td+td,th+th{padding-left:12px}
+th{color:var(--sub);font-size:12px;font-weight:500;border-top:none}
+.pair{display:flex;gap:8px;margin-top:12px}.pair input{flex:1;width:0}
+.grid2>*,.charts>*{min-width:0}
+.set{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:16px 20px;border-top:1px solid var(--border)}
+.set:first-child{border-top:none}
+.set .desc{max-width:52ch}
+/* toast */
+#toast{position:fixed;right:24px;bottom:24px;display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--border);
+color:var(--fg);border-radius:8px;padding:12px 16px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.55);
+opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none;z-index:10}
+#toast::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+#toast.on{opacity:1;transform:none}
+@media(max-width:720px){
+.wrap{padding:0 16px}header{position:static}nav{display:none}
+.charts,.grid2{grid-template-columns:1fr}
+main.wrap{padding-top:24px;padding-bottom:64px}
+.take,#last{grid-template-columns:minmax(0,1fr) auto}
+.meta{grid-column:1;grid-row:1;flex-direction:row;align-items:center;flex-wrap:wrap}
+.acts{grid-column:2;grid-row:1}
+.txt{grid-column:1/-1;grid-row:2}details.heard{grid-column:1/-1;grid-row:3}
+.set{flex-direction:column;align-items:flex-start}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style></head><body>
-<header><h1>ORMUS VOICE</h1>
+<header><div class="wrap">
+<div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg></span>Ormus Voice</div>
 <nav><a href="#takes">Takes</a><a href="#numbers">Numbers</a><a href="#training">Training</a><a href="#settings">Settings</a></nav>
-<span id="engine"></span></header>
+<span id="engine"></span></div></header>
+<main class="wrap">
 
-<h2>Last take</h2>
+<section>
+<div class="sh"><div><h2>Last take</h2><p class="desc">The newest take. Copy it if it did not land.</p></div></div>
 <div class="card take" id="last"><span class="mut">Loading…</span></div>
+</section>
 
-<h2 id="takes">Takes</h2>
+<section id="takes">
+<div class="sh"><div><h2>Takes</h2><p class="desc">Every take, newest first. A dropped take keeps what whisper heard.</p></div>
+<span id="count"></span></div>
 <div id="off"></div>
 <div class="bar">
-<input id="q" type="search" placeholder="Search what you said" aria-label="Search your takes" autocomplete="off">
-<div class="seg" id="kinds" role="group" aria-label="Show">
+<label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+<input id="q" type="search" placeholder="Search what you said" aria-label="Search your takes" autocomplete="off" title="Esc clears the search">
+<kbd>/</kbd></label>
+<div class="tabs" id="kinds" role="group" aria-label="Show">
 <button data-kind="all" class="on">All</button><button data-kind="clipboard">On the clipboard</button><button data-kind="dropped">Dropped</button></div>
-<span id="count"></span></div>
-<div class="note" style="margin:-4px 0 8px"><kbd>/</kbd> search · <kbd>Esc</kbd> clear · a dropped take keeps what whisper heard</div>
-<div id="list"></div>
+</div>
+<div id="list" class="card list"><div class="empty">Loading…</div></div>
 <button id="more" hidden>Show older takes</button>
+</section>
 
-<h2 id="numbers">Today</h2>
-<div class="row" id="tiles"></div>
-<h2>Words per day — last 14 days</h2>
-<div class="card"><svg id="bars" width="100%" height="180"></svg></div>
-<h2>Median dictation speed — last 14 days</h2>
-<div class="card"><svg id="lat" width="100%" height="140"></svg>
-<div class="note">stop-press → text injected, in seconds. Lower is better.</div></div>
+<section id="numbers">
+<div class="sh"><div><h2>Today</h2><p class="desc">Dictations count the takes that landed; dropped takes count apart.</p></div></div>
+<div class="stats" id="tiles"></div>
+<div class="charts">
+<div class="card chart"><h3>Words per day</h3><p class="desc">Last 14 days</p><svg id="bars" width="100%" height="180"></svg></div>
+<div class="card chart"><h3>Median speed</h3><p class="desc">From stop to text, in seconds. Lower is better.</p><svg id="lat" width="100%" height="180"></svg></div>
+</div>
+</section>
 
-<h2 id="training">Training</h2>
-<div class="row">
-<div class="card" style="flex:1;min-width:300px"><b class="gold">Vocabulary</b>
-<div class="note">Biases what whisper hears. Enroll with <span class="gold">voice-train</span>.</div>
+<section id="training">
+<div class="sh"><div><h2>Training</h2><p class="desc">What whisper is told to expect, and the fixes applied after it.</p></div></div>
+<div class="grid2">
+<div class="card pad"><h3>Vocabulary</h3>
+<p class="desc">Biases what whisper hears. Enroll with <span class="mono">voice-train</span>.</p>
 <table id="vocab"></table>
-<div class="pair"><input id="nv" placeholder="new term"><button class="pri" onclick="addVocab()">Add</button></div></div>
-<div class="card" style="flex:2;min-width:380px"><b class="gold">Learned substitutions</b>
-<div class="note">Deterministic heard → canonical fixes, applied before any LLM.</div>
+<div class="pair"><input id="nv" placeholder="New term" aria-label="New term"><button class="pri" onclick="addVocab()">Add</button></div></div>
+<div class="card pad"><h3>Learned substitutions</h3>
+<p class="desc">Fixed heard-to-canonical swaps, applied before any language model.</p>
 <table id="subs"></table>
-<div class="pair"><input id="nh" placeholder="heard"><input id="nc" placeholder="canonical">
+<div class="pair"><input id="nh" placeholder="Heard" aria-label="Heard"><input id="nc" placeholder="Canonical" aria-label="Canonical">
 <button class="pri" onclick="addSub()">Add</button></div></div>
 </div>
+</section>
 
-<h2 id="settings">Settings</h2>
+<section id="settings">
+<div class="sh"><div><h2>Settings</h2><p class="desc">Saved to the voice-flow config file.</p></div></div>
 <div class="card" id="settings-card"></div>
+</section>
+</main>
 
 <div id="tip"></div><div id="toast" role="status" aria-live="polite"></div>
 <script>
+
 const $=q=>document.querySelector(q);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const PAGE=50;
+const IC={
+ copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
+ check:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+ x:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>'};
 let CFG={}, LOGTEXT=true, TAKES=new Map(), shown=0, matched=0, head="", q="", kind="all";
 let STALE=false;
 async function j(u,opt){const r=await fetch(u,opt);
   if(r.status===403){
-    if(!STALE){STALE=true;document.body.insertAdjacentHTML("afterbegin",`<div class="card off" style="margin-top:16px">
-      This page's key is from an earlier start of the server. Run <b>voice-flow-web</b> again, or press the panel's Web page button.</div>`)}
+    if(!STALE){STALE=true;document.querySelector("main").insertAdjacentHTML("afterbegin",`<div class="alert warn"><span>
+      This page's key is from an earlier start of the server. Run <b>voice-flow-web</b> again, or press the panel's Web page button.</span></div>`)}
     throw new Error("the key is old")}
   return r.json()}
 const post=(u,b)=>j(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
-function tile(v,l){return `<div class="card tile"><div class="v">${v}</div><div class="l">${l}</div></div>`}
+function tile(v,l){return `<div class="card tile"><div class="l">${l}</div><div class="v">${v}</div></div>`}
 function tip(ev,html){const t=$("#tip");t.innerHTML=html;t.style.display="block";
 t.style.left=(ev.clientX+14)+"px";t.style.top=(ev.clientY-10)+"px"}
 function untip(){$("#tip").style.display="none"}
@@ -471,8 +561,8 @@ document.addEventListener("click",async ev=>{
   const take=b.dataset.id==="last"?LAST:TAKES.get(+b.dataset.id);if(!take)return;
   const text=take[b.dataset.copy];if(!text)return;
   if(await copyText(text)){
-    const was=b.textContent;b.textContent="Copied";b.classList.add("done");
-    setTimeout(()=>{b.textContent=was;b.classList.remove("done")},1500);
+    const was=b.innerHTML;b.innerHTML=IC.check+"<span>Copied</span>";b.classList.add("done");
+    setTimeout(()=>{b.innerHTML=was;b.classList.remove("done")},1500);
     toast(`Copied ${text.trim().split(/\s+/).length} words — paste them where you want`);
   }else toast("The browser refused the clipboard: select the text and press Ctrl+C");
 });
@@ -484,23 +574,26 @@ function dayLabel(d){
   const today=new Date(),y=new Date(Date.now()-864e5),iso=x=>x.toLocaleDateString("en-CA");
   if(d===iso(today))return "Today"; if(d===iso(y))return "Yesterday";
   return new Date(d+"T12:00:00").toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short",year:"numeric"})}
+function copyBtn(field,id,label,cls){
+  return `<button class="${cls}" data-copy="${field}" data-id="${id}" title="${label}">${IC.copy}<span>${label}</span></button>`}
 function takeHTML(t,big){
   const id=big?"last":t.id;
   const meta=`<div class="meta"><time datetime="${esc(t.ts)}">${big?esc(dayLabel(t.ts.slice(0,10)))+" · ":""}${esc(when(t.ts))}</time>
     <span class="badge b-${esc(t.outcome)}">${esc(NAMES[t.outcome]||t.outcome)}</span>
-    <span>${t.outcome==="dropped"?"":t.words+" words · "}${(t.transcribe_ms/1000).toFixed(1)} s</span></div>`;
+    <span class="stat">${t.outcome==="dropped"?"":t.words+" w · "}${(t.transcribe_ms/1000).toFixed(1)} s</span></div>`;
+  const cls=big?"pri":"ghost";
   let body,acts="";
   if(t.outcome==="dropped"){
     body=`<div class="txt reason">Dropped: ${esc(t.dropped)}${t.raw?"":" — nothing was kept"}</div>`;
-    if(t.raw)acts=`<button class="pri" data-copy="raw" data-id="${id}">Copy what was heard</button>`;
+    if(t.raw)acts=copyBtn("raw",id,"Copy what was heard",cls);
   }else if(t.text){
     body=`<div class="txt">${esc(t.text)}</div>`;
-    acts=`<button class="pri" data-copy="text" data-id="${id}">Copy</button>`;
+    acts=copyBtn("text",id,"Copy",cls);
   }else body=`<div class="txt mut">Words not kept (counts only when this take ran).</div>`;
   const heard=t.raw?(t.outcome==="dropped"
       ?`<details class="heard" open><summary>What whisper heard</summary><div class="in"><div class="txt">${esc(t.raw)}</div></div></details>`
       :`<details class="heard"><summary>What whisper heard, before the clean-up</summary><div class="in"><div class="txt">${esc(t.raw)}</div>
-        <button data-copy="raw" data-id="${id}">Copy</button></div></details>`):"";
+        ${copyBtn("raw",id,"Copy","ghost")}</div></details>`):"";
   return meta+body+`<div class="acts">${acts}</div>`+heard}
 
 /* ---- the list ---- */
@@ -510,13 +603,13 @@ function renderLast(d){
   if(t&&(t.text||t.raw||t.outcome==="dropped")){LAST=t;el.className="card take"+(t.outcome==="dropped"?" dropped":"");el.innerHTML=takeHTML(t,true);return}
   LAST={text:d.last_paste||"",raw:""};
   el.className="card take";
-  el.innerHTML=LAST.text?`<div class="meta"><span>The last text that landed (last-paste.txt)</span></div>
-    <div class="txt">${esc(LAST.text)}</div><div class="acts"><button class="pri" data-copy="text" data-id="last">Copy</button></div>`
+  el.innerHTML=LAST.text?`<div class="meta"><span class="stat">last-paste.txt</span></div>
+    <div class="txt">${esc(LAST.text)}</div><div class="acts">${copyBtn("text","last","Copy","pri")}</div>`
     :`<span class="mut">No take yet. Press Super+H to dictate.</span>`}
 function renderOff(){
-  $("#off").innerHTML=LOGTEXT?"":`<div class="card off" style="margin-bottom:12px">Your words are not kept: the takes below show
-    counts only, and only the last text that landed can be copied. Words stay in a file on this machine.
-    <div class="pair"><button class="pri" onclick="setCfg('VOICE_FLOW_LOG_TEXT','1')">Keep my words from now on</button></div></div>`}
+  $("#off").innerHTML=LOGTEXT?"":`<div class="alert warn"><span><b>Your words are not kept.</b> The takes below show
+    counts only, and only the last text that landed can be copied. Kept words stay in a file on this machine.</span>
+    <button class="pri" onclick="setCfg('VOICE_FLOW_LOG_TEXT','1')">Keep my words from now on</button></div>`}
 function render(list,append){
   const box=$("#list");
   if(!append){box.innerHTML="";box.dataset.day=""}
@@ -529,7 +622,7 @@ function render(list,append){
   }
   box.dataset.day=day;
   box.insertAdjacentHTML("beforeend",html);
-  if(!append&&!list.length)box.innerHTML=`<div class="card mut">${q||kind!=="all"?"No take matches.":"No takes yet."}</div>`;
+  if(!append&&!list.length)box.innerHTML=`<div class="empty">${q||kind!=="all"?"No take matches.":"No takes yet."}</div>`;
 }
 function takesURL(offset,limit){return `/api/takes?q=${encodeURIComponent(q)}&kind=${kind}&offset=${offset}&limit=${limit}`}
 async function loadTakes(keep){
@@ -537,7 +630,7 @@ async function loadTakes(keep){
   const d=await j(takesURL(0,n));
   LOGTEXT=d.log_text;renderOff();
   TAKES=new Map();render(d.takes,false);shown=d.takes.length;matched=d.matched;
-  $("#count").textContent=(q||kind!=="all")?`${d.matched} of ${d.total} takes`:`${d.total} takes`;
+  $("#count").textContent=(q||kind!=="all")?`${d.matched.toLocaleString()} of ${d.total.toLocaleString()} takes`:`${d.total.toLocaleString()} takes`;
   $("#more").hidden=shown>=matched;
 }
 async function more(){
@@ -562,29 +655,31 @@ $("#more").addEventListener("click",more);
 
 /* ---- numbers, training, settings ---- */
 function bars(svg,s){
-  const W=svg.clientWidth||900,H=180,P=26;svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
+  const W=svg.clientWidth||900,H=180,P=4;svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
   const max=Math.max(...s.map(d=>d.words),1),bw=(W-2*P)/s.length;
-  let h="";
+  let h=`<line x1="0" x2="${W}" y1="${H-26}" y2="${H-26}" stroke="#27272a"/>`;
   for(let i=0;i<s.length;i++){const d=s[i],bh=Math.max(d.words?3:0,(d.words/max)*(H-46));
     const x=P+i*bw+2,y=H-26-bh;
-    h+=`<rect x="${x}" y="${y}" width="${bw-4}" height="${bh}" rx="4" fill="#E0B258"
+    h+=`<rect x="${x}" y="${y}" width="${bw-4}" height="${bh}" rx="3" fill="${i===s.length-1?"#fafafa":"#52525b"}"
       data-d="${d.day}" data-w="${d.words}" data-c="${d.count}"/>`;
     h+=`<text x="${P+i*bw+bw/2}" y="${H-10}" text-anchor="middle">${d.day.slice(8)}</text>`;
     if(d.words&&(d.words===max||i===s.length-1))
-      h+=`<text x="${P+i*bw+bw/2}" y="${y-5}" text-anchor="middle" style="fill:#E8E4DA">${d.words}</text>`}
+      h+=`<text x="${P+i*bw+bw/2}" y="${y-5}" text-anchor="middle" style="fill:#fafafa">${d.words}</text>`}
   svg.innerHTML=h;
   svg.querySelectorAll("rect").forEach(r=>{r.addEventListener("mousemove",ev=>
     tip(ev,`<b>${r.dataset.d}</b><br>${r.dataset.w} words · ${r.dataset.c} dictations`));
     r.addEventListener("mouseleave",untip)});
 }
 function line(svg,s){
-  const W=svg.clientWidth||900,H=140,P=26;svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
+  const W=svg.clientWidth||600,H=180,P=8;svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
   const pts=s.map((d,i)=>({x:P+i*(W-2*P)/(s.length-1),v:d.med_ms/1000,day:d.day}));
   const max=Math.max(...pts.map(p=>p.v),1);
-  let h="",path="";
-  pts.forEach((p,i)=>{p.y=H-24-(p.v/max)*(H-44);path+=(i?"L":"M")+p.x+","+p.y});
-  h+=`<path d="${path}" fill="none" stroke="#E0B258" stroke-width="2"/>`;
-  pts.forEach(p=>{if(p.v>0)h+=`<circle cx="${p.x}" cy="${p.y}" r="4" fill="#E0B258"
+  let h=`<line x1="0" x2="${W}" y1="${H-24}" y2="${H-24}" stroke="#27272a"/>`,path="";
+  // a day with no take has no speed: break the line there, never draw it as 0 s
+  let pen=false;
+  pts.forEach(p=>{p.y=H-24-(p.v/max)*(H-44);if(p.v>0){path+=(pen?"L":"M")+p.x+","+p.y;pen=true}else pen=false});
+  h+=`<path d="${path}" fill="none" stroke="#fafafa" stroke-width="1.5" stroke-linejoin="round"/>`;
+  pts.forEach(p=>{if(p.v>0)h+=`<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="#09090b" stroke="#fafafa" stroke-width="1.5"
     data-d="${p.day}" data-v="${p.v.toFixed(1)}"/>`});
   h+=`<text x="${P}" y="${H-8}">${s[0].day.slice(5)}</text>
       <text x="${W-P}" y="${H-8}" text-anchor="end">${s[s.length-1].day.slice(5)}</text>`;
@@ -604,19 +699,18 @@ async function loadNumbers(){
     tile("~"+s.minutes_saved+" min","typing time saved");
   bars($("#bars"),s.series);line($("#lat"),s.series);
   const e=await j("/api/engine");
-  $("#engine").innerHTML=`<span class="dot ${e.reachable?"ok":"bad"}"></span>`+
-    (e.reachable?`whisper on <b>${esc(e.reachable)}</b>`:"no whisper host answers")+
-    ` <span class="mut">· last take by ${esc(e.last_backend||"—")}</span>`;
+  $("#engine").innerHTML=`<span class="pill" title="last take by ${esc(e.last_backend||"—")}"><span class="dot ${e.reachable?"ok":"bad"}"></span>`+
+    (e.reachable?`whisper <b>${esc(e.reachable)}</b>`:"no whisper host answers")+`</span>`;
 }
 async function loadTraining(){
   const t=await j("/api/training");
   $("#vocab").innerHTML=t.vocabulary.map(v=>
-    `<tr><td>${esc(v)}</td><td style="width:1%"><button class="x" data-vocab="${esc(v)}" aria-label="Remove">✕</button></td></tr>`).join("")
-    ||"<tr><td class='mut'>empty</td></tr>";
-  $("#subs").innerHTML="<tr><th>heard</th><th>canonical</th><th></th></tr>"+
+    `<tr><td>${esc(v)}</td><td style="width:1%"><button class="ghost icon" data-vocab="${esc(v)}" aria-label="Remove ${esc(v)}">${IC.x}</button></td></tr>`).join("")
+    ||"<tr><td class='mut'>No terms yet.</td></tr>";
+  $("#subs").innerHTML="<tr><th>Heard</th><th>Canonical</th><th></th></tr>"+
     (t.substitutions.map(x=>`<tr><td class="mut">${esc(x.heard)}</td><td>${esc(x.canonical)}</td>
-     <td style="width:1%"><button class="x" data-sub="${esc(x.heard)}" aria-label="Remove">✕</button></td></tr>`).join("")
-    ||"<tr><td class='mut' colspan=3>none learned yet — run voice-train</td></tr>");
+     <td style="width:1%"><button class="ghost icon" data-sub="${esc(x.heard)}" aria-label="Remove ${esc(x.heard)}">${IC.x}</button></td></tr>`).join("")
+    ||"<tr><td class='mut' colspan=3>None learned yet. Run voice-train.</td></tr>");
 }
 document.addEventListener("click",ev=>{
   const v=ev.target.closest("button[data-vocab]");if(v)train({kind:"vocabulary",action:"delete",term:v.dataset.vocab});
@@ -624,17 +718,17 @@ document.addEventListener("click",ev=>{
 });
 async function loadSettings(){CFG=await j("/api/config");renderSettings()}
 function renderSettings(){
-  const seg=(key,opts)=>`<div class="seg">`+opts.map(o=>
-    `<button class="${CFG[key]===o?"on":""}" onclick="setCfg('${key}','${o}')">${o}</button>`).join("")+`</div>`;
-  const sw=(key,label,on,off)=>`<div style="margin-top:10px">${label}
-    ${seg(key,[on,off])}</div>`;
+  const seg=(key,opts)=>`<div class="tabs" role="group">`+opts.map(([v,l])=>
+    `<button class="${CFG[key]===v?"on":""}" aria-pressed="${CFG[key]===v}" onclick="setCfg('${key}','${v}')">${l}</button>`).join("")+`</div>`;
+  const row=(label,desc,key,opts)=>`<div class="set"><div><h3>${label}</h3><p class="desc">${desc}</p></div>${seg(key,opts)}</div>`;
+  const onoff=(on,off)=>[[on,"On"],[off,"Off"]];
   $("#settings-card").innerHTML=
-    `<div>Injection method ${seg("VOICE_FLOW_METHOD",["auto","type","paste"])}</div>`+
-    `<div style="margin-top:10px">Local fallback model ${seg("VOICE_PASTE_MODEL",["base.en","medium.en"])}</div>`+
-    sw("VOICE_FLOW_REWRITE","AI rewrite","on","off")+
-    sw("VOICE_FLOW_PILL","Floating pill","1","0")+
-    sw("VOICE_FLOW_PARTIALS","Live partial words while speaking","1","0")+
-    sw("VOICE_FLOW_LOG_TEXT","Keep my words in the take list (stored on this machine)","1","0");
+    row("Injection method","How the words reach the window. Auto picks type or paste.","VOICE_FLOW_METHOD",[["auto","Auto"],["type","Type"],["paste","Paste"]])+
+    row("Local fallback model","The whisper model to use on this machine when no host answers.","VOICE_PASTE_MODEL",[["base.en","base.en"],["medium.en","medium.en"]])+
+    row("AI rewrite","A language model cleans up the words before they land.","VOICE_FLOW_REWRITE",onoff("on","off"))+
+    row("Floating pill","A small pill shows while you dictate.","VOICE_FLOW_PILL",onoff("1","0"))+
+    row("Live partial words","Show the words while you speak.","VOICE_FLOW_PARTIALS",onoff("1","0"))+
+    row("Keep my words","Store the text of each take in the take list, on this machine.","VOICE_FLOW_LOG_TEXT",onoff("1","0"));
 }
 async function setCfg(k,v){CFG=await j("/api/config");CFG[k]=v;CFG=await post("/api/config",CFG);renderSettings();head="";poll()}
 async function train(b){await post("/api/training",b);loadTraining()}

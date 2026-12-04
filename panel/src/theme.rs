@@ -75,30 +75,50 @@ pub fn load() -> Theme {
     ))
 }
 
-/// The accent marks one thing only: the tone that is set.
+/// The accent marks one thing only: the tone that is set. Borders and hovers are the ink
+/// at a low alpha, so they follow any desktop theme.
 pub fn css(t: &Theme) -> String {
     format!(
         "window {{ background: {ground}; }}
+         * {{ box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }}
          label {{ color: {ink}; }}
-         .title {{ color: {ink}; font-weight: 700; font-size: 18px; }}
+         .title {{ color: {ink}; font-weight: 600; font-size: 17px; }}
          .muted {{ color: {muted}; font-size: 12px; }}
-         .section {{ color: {muted}; font-weight: 700; font-size: 11px; }}
-         entry, textview, textview text {{ background: {raised}; color: {ink}; }}
+         .section {{ color: {muted}; font-weight: 600; font-size: 12px; }}
+         entry, textview, textview text {{ background: {ground}; color: {ink}; }}
+         entry {{ border: 1px solid alpha({ink}, 0.14); border-radius: 6px; min-height: 32px; padding: 0 10px; outline: none; }}
+         entry:focus-within {{ border-color: alpha({ink}, 0.45); }}
          list, row {{ background: {raised}; color: {ink}; }}
-         button {{ background: {raised}; color: {ink}; }}
+         list {{ border: 1px solid alpha({ink}, 0.10); border-radius: 8px; }}
+         row {{ padding: 2px 4px; }}
+         row:hover {{ background: alpha({ink}, 0.03); }}
+         row:selected {{ background: alpha({ink}, 0.06); }}
+         button {{ background: {raised}; color: {ink}; background-image: none; border: 1px solid alpha({ink}, 0.14); border-radius: 6px; min-height: 30px; padding: 0 12px; font-weight: 500; }}
+         button:hover {{ background: alpha({ink}, 0.07); }}
          button:checked {{ background: {accent}; color: {ground}; }}
          button:checked label {{ color: {ground}; }}
+         button.quiet {{ border-color: transparent; background: transparent; }}
+         button.quiet:hover {{ background: alpha({ink}, 0.07); }}
          button.quiet:checked {{ background: {ink}; color: {ground}; }}
+         switch {{ border: 1px solid transparent; outline: none; background: alpha({ink}, 0.16); }}
+         switch slider {{ background: {ink}; border: none; }}
          switch:checked {{ background: {muted}; }}
          .warn {{ color: {warn}; }}
          .ok {{ color: {ok}; }}
          .state {{ color: {muted}; font-size: 13px; }}
          .heard {{ color: {muted}; font-style: italic; }}
-         list.takes row {{ border-bottom: 1px solid {ground}; }}
+         list.takes row {{ border-bottom: 1px solid alpha({ink}, 0.08); padding: 6px 8px; }}
+         notebook {{ border: none; }}
          notebook > header, notebook > stack {{ background: {ground}; }}
+         notebook > header {{ border-bottom: 1px solid alpha({ink}, 0.10); }}
+         notebook > header tab {{ padding: 6px 12px; border: none; border-bottom: 2px solid transparent; background: none; }}
          notebook > header tab label {{ color: {muted}; }}
-         notebook > header tab:checked label {{ color: {ink}; font-weight: 700; }}
-         .number {{ color: {ink}; font-family: monospace; font-size: 22px; font-weight: 700; }}",
+         notebook > header tab:hover label {{ color: {ink}; }}
+         notebook > header tab:checked {{ border-bottom-color: {ink}; }}
+         notebook > header tab:checked label {{ color: {ink}; font-weight: 600; }}
+         scrollbar {{ background: transparent; border: none; }}
+         separator {{ background: alpha({ink}, 0.10); min-width: 1px; min-height: 1px; }}
+         .number {{ color: {ink}; font-family: monospace; font-size: 22px; font-weight: 600; }}",
         ground = t.ground,
         ink = t.ink,
         muted = t.muted,
@@ -139,6 +159,15 @@ mod tests {
         // every other chosen control reads in ink or the muted wash, never gold
         assert!(css.contains("button.quiet:checked { background: #F5E6C8"));
         assert!(css.contains("switch:checked { background: #8A7434"));
+    }
+
+    #[test]
+    fn borders_follow_the_desktop_ink_not_a_fixed_color() {
+        // A theme switch must not leave a fixed grey line: every border and divider is the ink
+        // at a low alpha.
+        let css = css(&from_map(&parse(ORMUS_SUN)));
+        assert!(css.contains("separator { background: alpha(#F5E6C8"));
+        assert!(css.contains("list { border: 1px solid alpha(#F5E6C8"));
     }
 
     #[test]
