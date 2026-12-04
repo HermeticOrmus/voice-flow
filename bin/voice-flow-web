@@ -10,9 +10,14 @@
 #   voice-flow-web            # start (or reuse) server + open browser
 #   voice-flow-web --serve    # server only, foreground
 #
-# Data sources: history.jsonl (counts; text only if VOICE_FLOW_LOG_TEXT=1),
-# vocabulary.txt, substitutions.tsv, corrections.jsonl, backend.state,
-# voice-flow.conf.
+# Data sources: history.jsonl (one line per take, the dropped ones too;
+# counts, and the text and what whisper heard only if VOICE_FLOW_LOG_TEXT=1),
+# last-paste.txt, vocabulary.txt, substitutions.tsv, corrections.jsonl,
+# backend.state, voice-flow.conf.
+#
+# The page serves every take it keeps, so it answers only its own host name
+# (another name that resolves to 127.0.0.1 is DNS rebinding) and takes a
+# change only as JSON from its own origin (a form on another site is CSRF).
 import json
 import os
 import re
@@ -20,6 +25,7 @@ import socket
 import subprocess
 import sys
 import threading
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -36,6 +42,7 @@ VOCAB = os.path.join(CONF_DIR, "vocabulary.txt")
 SUBS = os.path.join(CONF_DIR, "substitutions.tsv")
 CONF = os.path.join(CONF_DIR, "voice-flow.conf")
 BACKEND_STATE = os.path.join(DATA, "backend.state")
+LAST_PASTE = os.path.join(DATA, "last-paste.txt")
 
 PORT = int(os.environ.get("VOICE_FLOW_WEB_PORT", "7385"))
 DEFAULT_HOSTS = "127.0.0.1:8093"
@@ -54,9 +61,11 @@ def read_history():
                 if not line:
                     continue
                 try:
-                    rows.append(json.loads(line))
+                    r = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(r, dict):
+                    rows.append(r)
     except FileNotFoundError:
         pass
     return rows
@@ -66,9 +75,14 @@ def summary():
     rows = read_history()
     days = defaultdict(lambda: {"words": 0, "count": 0, "ms": [], "agent": 0})
     total_words = 0
+    total_dropped = 0
     for r in rows:
         d = str(r.get("ts", ""))[:10]
         if not d:
+            continue
+        if r.get("dropped"):  # nothing landed: not a dictation in the numbers
+            total_dropped += 1
+            days[d]["dropped"] = days[d].get("dropped", 0) + 1
             continue
         w = int(r.get("words", 0) or 0)
         days[d]["words"] += w
@@ -93,19 +107,59 @@ def summary():
     today = days.get(date.today().isoformat(), {"words": 0, "count": 0, "ms": []})
     t_ms = today["ms"]
     minutes_saved = total_words / TYPING_WPM - total_words / SPEAKING_WPM
-    recent = [r for r in rows[-50:] if r.get("text")]
-    recent.reverse()
     return {
         "today_words": today["words"],
         "today_count": today["count"],
+        "today_dropped": today.get("dropped", 0),
         "today_avg_ms": (sum(t_ms) // len(t_ms)) if t_ms else 0,
         "total_words": total_words,
-        "total_count": len(rows),
+        "total_count": len(rows) - total_dropped,
+        "total_dropped": total_dropped,
         "streak": streak,
         "minutes_saved": round(minutes_saved),
         "series": series,
-        "recent": recent,
     }
+
+
+OUTCOMES = {"type": "typed", "paste": "pasted", "clipboard-divert": "clipboard", "api": "phone"}
+KINDS = ("all", "clipboard", "dropped")
+
+
+def outcome(r):
+    if r.get("dropped"):
+        return "dropped"
+    if r.get("diverted") in (1, True, "1"):
+        return "clipboard"
+    return OUTCOMES.get(str(r.get("method", "")), str(r.get("method", "")) or "take")
+
+
+def takes(q="", kind="all", offset=0, limit=50):
+    """Every take, newest first. A search matches every word, in any order, in the text, in what
+    whisper heard, or in the reason a take was dropped. The id is the take's place in the log."""
+    rows = read_history()
+    words = q.lower().split()
+    out = []
+    for i in range(len(rows) - 1, -1, -1):
+        r = rows[i]
+        o = outcome(r)
+        if kind == "clipboard" and o != "clipboard" or kind == "dropped" and o != "dropped":
+            continue
+        text, raw = str(r.get("text") or ""), str(r.get("raw") or "")
+        hay = " ".join((text, raw, str(r.get("dropped") or ""))).lower()
+        if any(w not in hay for w in words):
+            continue
+        out.append({"id": i, "ts": str(r.get("ts", "")), "outcome": o,
+                    "method": str(r.get("method", "")), "words": int(r.get("words", 0) or 0),
+                    "transcribe_ms": int(r.get("transcribe_ms", 0) or 0),
+                    "dropped": str(r.get("dropped") or ""), "text": text, "raw": raw})
+    try:
+        last_paste = open(LAST_PASTE).read()
+    except OSError:
+        last_paste = ""
+    return {"takes": out[offset:offset + limit], "matched": len(out),
+            "total": len(rows),
+            "log_text": read_conf().get("VOICE_FLOW_LOG_TEXT") == "1",
+            "last_paste": last_paste}
 
 
 def training():
@@ -258,33 +312,40 @@ def save_training(body):
     return False
 
 
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8">
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ormus Voice</title><style>
-:root{--bg:#0B0B0D;--card:#141318;--edge:#221F1A;--ink:#E8E4DA;--muted:#8A857A;
+:root{--bg:#0B0B0D;--card:#141318;--card2:#18171C;--edge:#221F1A;--ink:#E8E4DA;--muted:#8A857A;
 --gold:#E0B258;--gold2:#D29E3D;--green:#7ABB9A;--copper:#CC6633;--silver:#ADBAC8}
 *{box-sizing:border-box;margin:0}
-body{background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif;padding:28px;max-width:1060px;margin:0 auto}
-h1{font-size:20px;color:var(--gold);letter-spacing:1.5px;font-weight:800}
-h1 small{color:var(--muted);font-weight:400;letter-spacing:0;font-size:12px;margin-left:10px}
-h2{font-size:11px;color:#B6A98A;letter-spacing:1.5px;font-weight:700;margin:26px 0 10px;text-transform:uppercase}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif;max-width:1000px;margin:0 auto;padding:0 24px 80px}
+header{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;align-items:center;gap:18px;
+padding:16px 0 12px;border-bottom:1px solid var(--edge);flex-wrap:wrap}
+h1{font-size:18px;color:var(--gold);letter-spacing:1.5px;font-weight:800}
+nav{display:flex;gap:14px;font-size:13px}
+nav a{color:var(--muted);text-decoration:none}nav a:hover{color:var(--ink)}
+#engine{margin-left:auto;font-size:13px;color:var(--muted)}
+h2{font-size:11px;color:#B6A98A;letter-spacing:1.5px;font-weight:700;margin:30px 0 10px;text-transform:uppercase}
 .row{display:flex;gap:12px;flex-wrap:wrap}
 .card{background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:16px}
 .tile{flex:1;min-width:130px}
-.tile .v{font-size:26px;font-weight:800}
+.tile .v{font-size:24px;font-weight:800}
 .tile .l{color:var(--muted);font-size:11px;margin-top:2px}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
 .ok{background:var(--green)}.bad{background:var(--copper)}
 table{width:100%;border-collapse:collapse;font-size:13px}
 td,th{padding:7px 10px;text-align:left;border-top:1px solid var(--edge)}
 th{color:var(--muted);font-size:11px;letter-spacing:1px;text-transform:uppercase;border-top:none}
-td.num{text-align:right;font-variant-numeric:tabular-nums}
 .mut{color:var(--muted)} .gold{color:var(--gold)}
-button{background:#1B1A1F;color:#C9C3B6;border:1px solid #2A2720;border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px}
+button{background:#1B1A1F;color:#C9C3B6;border:1px solid #2A2720;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;font-size:13px}
 button:hover{background:#232027}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 button.pri{background:var(--gold2);color:#0B0B0D;font-weight:700;border-color:var(--gold2)}
+button.pri:hover{background:var(--gold)}
+button.done{background:var(--green);border-color:var(--green);color:#0B0B0D}
 button.x{padding:2px 8px;font-size:12px}
-input,select{background:#1B1A1F;color:var(--ink);border:1px solid #2A2720;border-radius:8px;padding:6px 10px;font-size:13px}
+input,select{background:#1B1A1F;color:var(--ink);border:1px solid #2A2720;border-radius:8px;padding:6px 10px;font:inherit;font-size:13px}
 .seg{display:inline-flex;border:1px solid #2A2720;border-radius:8px;overflow:hidden}
 .seg button{border:none;border-radius:0}
 .seg button.on{background:var(--gold2);color:#0B0B0D;font-weight:700}
@@ -294,23 +355,64 @@ padding:6px 10px;font-size:12px;display:none;z-index:9}
 .note{color:var(--muted);font-size:12px;margin-top:6px}
 .pair{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 a{color:var(--gold)}
-</style></head><body data-palette="#E0B258">
-<h1>ORMUS VOICE <small>served from this machine · nothing leaves your machines</small></h1>
+/* the last take */
+#last{border-color:#3A3224}
+#last .txt{font-size:16px;max-height:40vh;overflow:auto}
+/* the take list */
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+#q{flex:1;min-width:220px;font-size:14px;padding:9px 12px}
+#count{font-size:12px;color:var(--muted)}
+.day{font-size:12px;color:#B6A98A;font-weight:700;margin:18px 0 6px;letter-spacing:.5px}
+.take{display:grid;grid-template-columns:1fr auto;gap:6px 14px;background:var(--card);border:1px solid var(--edge);
+border-radius:10px;padding:12px 14px;margin-bottom:8px}
+.take:hover{border-color:#34302A}
+.meta{grid-column:1/-1;display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted)}
+.meta time{color:var(--ink);font-variant-numeric:tabular-nums}
+.txt{white-space:pre-wrap;word-break:break-word;user-select:text;cursor:text}
+.take.dropped .txt.reason{color:var(--copper)}
+.acts{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.badge{font-size:11px;padding:1px 7px;border-radius:6px;border:1px solid #2A2720;color:#C9C3B6}
+.b-clipboard{border-color:var(--gold2);color:var(--gold)}
+.b-dropped{border-color:var(--copper);color:var(--copper)}
+.b-phone{border-color:var(--silver);color:var(--silver)}
+details.heard{grid-column:1/-1;font-size:13px;background:var(--card2);border-radius:8px;padding:6px 10px}
+details.heard summary{cursor:pointer;color:var(--muted)}
+details.heard .in{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:6px;align-items:start}
+.off{border-color:var(--gold2)}
+#more{margin:6px auto 0;display:block}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--green);color:#0B0B0D;
+font-weight:700;border-radius:10px;padding:8px 16px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1}
+kbd{border:1px solid #2A2720;border-radius:4px;padding:0 5px;font-size:11px;color:var(--muted)}
+@media(max-width:600px){header{position:static}body{padding:0 14px 60px}}
+</style></head><body>
+<header><h1>ORMUS VOICE</h1>
+<nav><a href="#takes">Takes</a><a href="#numbers">Numbers</a><a href="#training">Training</a><a href="#settings">Settings</a></nav>
+<span id="engine"></span></header>
 
-<h2>Today</h2>
+<h2>Last take</h2>
+<div class="card take" id="last"><span class="mut">Loading…</span></div>
+
+<h2 id="takes">Takes</h2>
+<div id="off"></div>
+<div class="bar">
+<input id="q" type="search" placeholder="Search what you said" aria-label="Search your takes" autocomplete="off">
+<div class="seg" id="kinds" role="group" aria-label="Show">
+<button data-kind="all" class="on">All</button><button data-kind="clipboard">On the clipboard</button><button data-kind="dropped">Dropped</button></div>
+<span id="count"></span></div>
+<div class="note" style="margin:-4px 0 8px"><kbd>/</kbd> search · <kbd>Esc</kbd> clear · a dropped take keeps what whisper heard</div>
+<div id="list"></div>
+<button id="more" hidden>Show older takes</button>
+
+<h2 id="numbers">Today</h2>
 <div class="row" id="tiles"></div>
-
-<h2>Engine</h2>
-<div class="card" id="engine"></div>
-
 <h2>Words per day — last 14 days</h2>
 <div class="card"><svg id="bars" width="100%" height="180"></svg></div>
-
 <h2>Median dictation speed — last 14 days</h2>
 <div class="card"><svg id="lat" width="100%" height="140"></svg>
 <div class="note">stop-press → text injected, in seconds. Lower is better.</div></div>
 
-<h2>Training</h2>
+<h2 id="training">Training</h2>
 <div class="row">
 <div class="card" style="flex:1;min-width:300px"><b class="gold">Vocabulary</b>
 <div class="note">Biases what whisper hears. Enroll with <span class="gold">voice-train</span>.</div>
@@ -323,23 +425,125 @@ a{color:var(--gold)}
 <button class="pri" onclick="addSub()">Add</button></div></div>
 </div>
 
-<h2>History</h2>
-<div class="card" id="hist"></div>
+<h2 id="settings">Settings</h2>
+<div class="card" id="settings-card"></div>
 
-<h2>Settings</h2>
-<div class="card" id="settings"></div>
-
-<div id="tip"></div>
+<div id="tip"></div><div id="toast" role="status" aria-live="polite"></div>
 <script>
 const $=q=>document.querySelector(q);
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let CFG={};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const PAGE=50;
+let CFG={}, LOGTEXT=true, TAKES=new Map(), shown=0, matched=0, head="", q="", kind="all";
 async function j(u,opt){const r=await fetch(u,opt);return r.json()}
+const post=(u,b)=>j(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
 function tile(v,l){return `<div class="card tile"><div class="v">${v}</div><div class="l">${l}</div></div>`}
 function tip(ev,html){const t=$("#tip");t.innerHTML=html;t.style.display="block";
 t.style.left=(ev.clientX+14)+"px";t.style.top=(ev.clientY-10)+"px"}
 function untip(){$("#tip").style.display="none"}
 
+/* ---- copy ---- */
+async function copyText(text){
+  try{await navigator.clipboard.writeText(text);return true}catch(e){}
+  const t=document.createElement("textarea");t.value=text;t.style.position="fixed";t.style.opacity="0";
+  document.body.appendChild(t);t.select();let ok=false;try{ok=document.execCommand("copy")}catch(e){}
+  t.remove();return ok}
+let toastT;
+function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.add("on");
+  clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("on"),1600)}
+document.addEventListener("click",async ev=>{
+  const b=ev.target.closest("button[data-copy]");if(!b)return;
+  const take=b.dataset.id==="last"?LAST:TAKES.get(+b.dataset.id);if(!take)return;
+  const text=take[b.dataset.copy];if(!text)return;
+  if(await copyText(text)){
+    const was=b.textContent;b.textContent="Copied";b.classList.add("done");
+    setTimeout(()=>{b.textContent=was;b.classList.remove("done")},1500);
+    toast(`Copied ${text.trim().split(/\s+/).length} words — paste them where you want`);
+  }else toast("The browser refused the clipboard: select the text and press Ctrl+C");
+});
+
+/* ---- one take ---- */
+const NAMES={typed:"typed",pasted:"pasted",clipboard:"on the clipboard",dropped:"dropped",phone:"phone"};
+function when(ts){return String(ts).slice(11,16)}
+function dayLabel(d){
+  const today=new Date(),y=new Date(Date.now()-864e5),iso=x=>x.toLocaleDateString("en-CA");
+  if(d===iso(today))return "Today"; if(d===iso(y))return "Yesterday";
+  return new Date(d+"T12:00:00").toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short",year:"numeric"})}
+function takeHTML(t,big){
+  const id=big?"last":t.id;
+  const meta=`<div class="meta"><time datetime="${esc(t.ts)}">${big?esc(dayLabel(t.ts.slice(0,10)))+" · ":""}${esc(when(t.ts))}</time>
+    <span class="badge b-${esc(t.outcome)}">${esc(NAMES[t.outcome]||t.outcome)}</span>
+    <span>${t.outcome==="dropped"?"":t.words+" words · "}${(t.transcribe_ms/1000).toFixed(1)} s</span></div>`;
+  let body,acts="";
+  if(t.outcome==="dropped"){
+    body=`<div class="txt reason">Dropped: ${esc(t.dropped)}${t.raw?"":" — nothing was kept"}</div>`;
+    if(t.raw)acts=`<button class="pri" data-copy="raw" data-id="${id}">Copy what was heard</button>`;
+  }else if(t.text){
+    body=`<div class="txt">${esc(t.text)}</div>`;
+    acts=`<button class="pri" data-copy="text" data-id="${id}">Copy</button>`;
+  }else body=`<div class="txt mut">Words not kept (counts only when this take ran).</div>`;
+  const heard=t.raw?(t.outcome==="dropped"
+      ?`<details class="heard" open><summary>What whisper heard</summary><div class="in"><div class="txt">${esc(t.raw)}</div></div></details>`
+      :`<details class="heard"><summary>What whisper heard, before the clean-up</summary><div class="in"><div class="txt">${esc(t.raw)}</div>
+        <button data-copy="raw" data-id="${id}">Copy</button></div></details>`):"";
+  return meta+body+`<div class="acts">${acts}</div>`+heard}
+
+/* ---- the list ---- */
+let LAST=null;
+function renderLast(d){
+  const t=d.takes[0], el=$("#last");
+  if(t&&(t.text||t.raw||t.outcome==="dropped")){LAST=t;el.className="card take"+(t.outcome==="dropped"?" dropped":"");el.innerHTML=takeHTML(t,true);return}
+  LAST={text:d.last_paste||"",raw:""};
+  el.className="card take";
+  el.innerHTML=LAST.text?`<div class="meta"><span>The last text that landed (last-paste.txt)</span></div>
+    <div class="txt">${esc(LAST.text)}</div><div class="acts"><button class="pri" data-copy="text" data-id="last">Copy</button></div>`
+    :`<span class="mut">No take yet. Press Super+H to dictate.</span>`}
+function renderOff(){
+  $("#off").innerHTML=LOGTEXT?"":`<div class="card off" style="margin-bottom:12px">Your words are not kept: the takes below show
+    counts only, and only the last text that landed can be copied. Words stay in a file on this machine.
+    <div class="pair"><button class="pri" onclick="setCfg('VOICE_FLOW_LOG_TEXT','1')">Keep my words from now on</button></div></div>`}
+function render(list,append){
+  const box=$("#list");
+  if(!append){box.innerHTML="";box.dataset.day=""}
+  let html="",day=box.dataset.day||"";
+  for(const t of list){
+    TAKES.set(t.id,t);
+    const d=t.ts.slice(0,10);
+    if(d!==day){html+=`<div class="day">${esc(dayLabel(d))}</div>`;day=d}
+    html+=`<article class="take${t.outcome==="dropped"?" dropped":""}">${takeHTML(t,false)}</article>`;
+  }
+  box.dataset.day=day;
+  box.insertAdjacentHTML("beforeend",html);
+  if(!append&&!list.length)box.innerHTML=`<div class="card mut">${q||kind!=="all"?"No take matches.":"No takes yet."}</div>`;
+}
+function takesURL(offset,limit){return `/api/takes?q=${encodeURIComponent(q)}&kind=${kind}&offset=${offset}&limit=${limit}`}
+async function loadTakes(keep){
+  const n=keep?Math.max(PAGE,Math.min(shown,500)):PAGE;
+  const d=await j(takesURL(0,n));
+  LOGTEXT=d.log_text;renderOff();
+  TAKES=new Map();render(d.takes,false);shown=d.takes.length;matched=d.matched;
+  $("#count").textContent=(q||kind!=="all")?`${d.matched} of ${d.total} takes`:`${d.total} takes`;
+  $("#more").hidden=shown>=matched;
+}
+async function more(){
+  const d=await j(takesURL(shown,PAGE));render(d.takes,true);shown+=d.takes.length;$("#more").hidden=shown>=d.matched}
+async function poll(){
+  const d=await j("/api/takes?limit=1");
+  const h=d.total+":"+(d.takes[0]?d.takes[0].id:"")+":"+d.log_text;
+  if(h===head)return;
+  // never redraw under a selection: the person may be copying by hand
+  const sel=window.getSelection();
+  if(sel&&!sel.isCollapsed&&($("#list").contains(sel.anchorNode)||$("#last").contains(sel.anchorNode)))return;
+  head=h;renderLast(d);await loadTakes(true);
+}
+let qT;
+$("#q").addEventListener("input",()=>{clearTimeout(qT);qT=setTimeout(()=>{q=$("#q").value.trim();loadTakes(false)},180)});
+$("#q").addEventListener("keydown",ev=>{if(ev.key==="Escape"){$("#q").value="";q="";loadTakes(false)}});
+document.addEventListener("keydown",ev=>{if(ev.key==="/"&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){ev.preventDefault();$("#q").focus()}});
+$("#kinds").addEventListener("click",ev=>{const b=ev.target.closest("button");if(!b)return;
+  kind=b.dataset.kind;$("#kinds").querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));loadTakes(false)});
+$("#more").addEventListener("click",more);
+
+/* ---- numbers, training, settings ---- */
 function bars(svg,s){
   const W=svg.clientWidth||900,H=180,P=26;svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
   const max=Math.max(...s.map(d=>d.words),1),bw=(W-2*P)/s.length;
@@ -372,58 +576,57 @@ function line(svg,s){
     tip(ev,`<b>${c.dataset.d}</b><br>${c.dataset.v}s median`));
     c.addEventListener("mouseleave",untip)});
 }
-async function load(){
+async function loadNumbers(){
   const s=await j("/api/summary");
   $("#tiles").innerHTML=
     tile(s.today_words,"words today")+tile(s.today_count,"dictations today")+
+    tile(s.today_dropped,"dropped today")+
     tile(s.today_avg_ms?(s.today_avg_ms/1000).toFixed(1)+"s":"—","avg speed today")+
     tile(s.streak+"d","streak")+tile(s.total_words.toLocaleString(),"words all-time")+
     tile("~"+s.minutes_saved+" min","typing time saved");
   bars($("#bars"),s.series);line($("#lat"),s.series);
   const e=await j("/api/engine");
   $("#engine").innerHTML=`<span class="dot ${e.reachable?"ok":"bad"}"></span>`+
-    (e.reachable?`offload live — <b>${esc(e.reachable)}</b>`:"offload unreachable — <b>local fallback</b>")+
-    `<div class="note">last dictation served by: ${esc(e.last_backend||"—")}</div>`;
+    (e.reachable?`whisper on <b>${esc(e.reachable)}</b>`:"no whisper host answers")+
+    ` <span class="mut">· last take by ${esc(e.last_backend||"—")}</span>`;
+}
+async function loadTraining(){
   const t=await j("/api/training");
   $("#vocab").innerHTML=t.vocabulary.map(v=>
-    `<tr><td>${esc(v)}</td><td style="width:1%"><button class="x" onclick="delVocab('${esc(v)}')">✕</button></td></tr>`).join("")
+    `<tr><td>${esc(v)}</td><td style="width:1%"><button class="x" data-vocab="${esc(v)}" aria-label="Remove">✕</button></td></tr>`).join("")
     ||"<tr><td class='mut'>empty</td></tr>";
   $("#subs").innerHTML="<tr><th>heard</th><th>canonical</th><th></th></tr>"+
     (t.substitutions.map(x=>`<tr><td class="mut">${esc(x.heard)}</td><td>${esc(x.canonical)}</td>
-     <td style="width:1%"><button class="x" onclick="delSub('${esc(x.heard)}')">✕</button></td></tr>`).join("")
+     <td style="width:1%"><button class="x" data-sub="${esc(x.heard)}" aria-label="Remove">✕</button></td></tr>`).join("")
     ||"<tr><td class='mut' colspan=3>none learned yet — run voice-train</td></tr>");
-  if(s.recent.length){
-    $("#hist").innerHTML="<table><tr><th>when</th><th>text</th><th>speed</th></tr>"+
-      s.recent.map(r=>`<tr><td class="mut" style="white-space:nowrap">${esc(String(r.ts).slice(5,16).replace("T"," "))}</td>
-      <td>${esc(r.text)}</td><td class="num mut">${(r.transcribe_ms/1000).toFixed(1)}s</td></tr>`).join("")+"</table>";
-  }else{
-    $("#hist").innerHTML=`<span class="mut">Transcript history is off — the log keeps counts only
-    (words, speed), never your words. Flip “Keep transcript history” below for a Wispr-style
-    history. Local file either way.</span>`;
-  }
-  CFG=await j("/api/config");renderSettings();
 }
+document.addEventListener("click",ev=>{
+  const v=ev.target.closest("button[data-vocab]");if(v)train({kind:"vocabulary",action:"delete",term:v.dataset.vocab});
+  const s=ev.target.closest("button[data-sub]");if(s)train({kind:"substitution",action:"delete",heard:s.dataset.sub});
+});
+async function loadSettings(){CFG=await j("/api/config");renderSettings()}
 function renderSettings(){
   const seg=(key,opts)=>`<div class="seg">`+opts.map(o=>
     `<button class="${CFG[key]===o?"on":""}" onclick="setCfg('${key}','${o}')">${o}</button>`).join("")+`</div>`;
   const sw=(key,label,on,off)=>`<div style="margin-top:10px">${label}
     ${seg(key,[on,off])}</div>`;
-  $("#settings").innerHTML=
+  $("#settings-card").innerHTML=
     `<div>Injection method ${seg("VOICE_FLOW_METHOD",["auto","type","paste"])}</div>`+
     `<div style="margin-top:10px">Local fallback model ${seg("VOICE_PASTE_MODEL",["base.en","medium.en"])}</div>`+
     sw("VOICE_FLOW_REWRITE","AI rewrite","on","off")+
     sw("VOICE_FLOW_PILL","Floating pill","1","0")+
     sw("VOICE_FLOW_PARTIALS","Live partial words while speaking","1","0")+
-    sw("VOICE_FLOW_LOG_TEXT","Keep transcript history (local only)","1","0");
+    sw("VOICE_FLOW_LOG_TEXT","Keep my words in the take list (this machine only)","1","0");
 }
-async function setCfg(k,v){CFG[k]=v;await j("/api/config",{method:"POST",body:JSON.stringify(CFG)});renderSettings();load()}
-async function post(b){await j("/api/training",{method:"POST",body:JSON.stringify(b)});load()}
-function addVocab(){const t=$("#nv").value.trim();if(t)post({kind:"vocabulary",action:"add",term:t});$("#nv").value=""}
-function delVocab(t){post({kind:"vocabulary",action:"delete",term:t})}
+async function setCfg(k,v){CFG=await j("/api/config");CFG[k]=v;CFG=await post("/api/config",CFG);renderSettings();head="";poll()}
+async function train(b){await post("/api/training",b);loadTraining()}
+function addVocab(){const t=$("#nv").value.trim();if(t)train({kind:"vocabulary",action:"add",term:t});$("#nv").value=""}
 function addSub(){const h=$("#nh").value.trim(),c=$("#nc").value.trim();
-  if(h&&c)post({kind:"substitution",action:"add",heard:h,canonical:c});$("#nh").value="";$("#nc").value=""}
-function delSub(h){post({kind:"substitution",action:"delete",heard:h})}
-load();setInterval(load,15000);
+  if(h&&c)train({kind:"substitution",action:"add",heard:h,canonical:c});$("#nh").value="";$("#nc").value=""}
+
+poll();loadNumbers();loadTraining();loadSettings();
+setInterval(poll,3000);setInterval(loadNumbers,30000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){poll();loadNumbers()}});
 </script></body></html>"""
 
 
@@ -436,10 +639,38 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
+    def _own_host(self):
+        """Only this page's own names: another name that resolves here is DNS rebinding."""
+        return self.headers.get("Host", "") in ("127.0.0.1:%d" % PORT, "localhost:%d" % PORT)
+
+    def _own_origin(self):
+        """A change comes as JSON (a form cannot send it without a preflight) from this page."""
+        origin = self.headers.get("Origin")
+        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        own = ("http://127.0.0.1:%d" % PORT, "http://localhost:%d" % PORT)
+        return ctype == "application/json" and (origin is None or origin in own)
+
     def do_GET(self):
+        if not self._own_host():
+            self._send(403, {"error": "forbidden"})
+            return
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/api/takes":
+            qs = urllib.parse.parse_qs(url.query)
+            arg = lambda k, d="": (qs.get(k) or [d])[0]
+            kind = arg("kind", "all")
+            try:
+                offset = max(0, int(arg("offset", "0")))
+                limit = min(500, max(1, int(arg("limit", "50"))))
+            except ValueError:
+                self._send(400, {"error": "bad request"})
+                return
+            self._send(200, takes(arg("q")[:200], kind if kind in KINDS else "all", offset, limit))
+            return
         if self.path == "/":
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
         elif self.path == "/api/summary":
@@ -454,6 +685,9 @@ class H(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not (self._own_host() and self._own_origin()):
+            self._send(403, {"error": "forbidden"})
+            return
         n = int(self.headers.get("Content-Length", 0))
         try:
             body = json.loads(self.rfile.read(n) or b"{}")
