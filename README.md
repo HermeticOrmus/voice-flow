@@ -103,7 +103,7 @@ voice-flow tries `127.0.0.1:8093` first and falls back to `whisper-cli` when not
 | `VOICE_REWRITE_MODEL` | `qwen3:32b` | the cleanup model on Ollama |
 | `VOICE_FLOW_PILL` | `1` | the pill on screen |
 | `VOICE_FLOW_PARTIALS` | `1` | live words in the pill |
-| `VOICE_FLOW_LOG_TEXT` | `0` | `1` keeps transcript text in the local history |
+| `VOICE_FLOW_LOG_TEXT` | `0` | `1` keeps transcript text in the local history, and what whisper heard when the clean-up changed it, so the panel and the page can copy any take back |
 
 A GPU server over a slow uplink: set `VOICE_PASTE_UPLOAD=opus`. A 14 s take is 446 KB as WAV and 51 KB as Opus. openai-whisper and faster-whisper servers decode it; a whisper.cpp server needs `--convert`. If ffmpeg cannot encode, the WAV goes.
 
@@ -127,8 +127,8 @@ VOICE_HOST_NAMES="192.0.2.7:8093=GPU box"
 | `whisper-paste` | The engine: record, silence gate, mic tuning, whisper (server first, then `whisper-cli`), hallucination filter, optional cleanup. |
 | `vibecoding-record` | Mic tuning: high-pass, noise reduction, compression. Skipped when absent. |
 | `voice-flow-pill` | The on-screen pill (GTK4 layer shell). |
-| `voice-flow-panel` | The control window: state, today's numbers, Express, switches, dictionary, last paste. |
-| `voice-flow-web` | A local analytics page on `127.0.0.1:7385`. Stdlib only, no outside requests. |
+| `voice-flow-panel` | The control window: state, today's numbers, Express, switches; a Takes tab (search, filters, Copy on each take) and a Dictionary tab. |
+| `voice-flow-web` | A local page on `127.0.0.1:7385`: every take with search and Copy, then the numbers, training and settings. Stdlib only, no outside requests. |
 | `voice-train`, `voice-substitute` | Train whisper on your words; apply learned fixes. |
 | `voice-rewrite-ollama`, `voice-rewrite-claude`, `voice-agent-ollama` | The cleanup and agent backends. |
 | `voice-flow-api` | The same pipeline over HTTP for a phone: `POST /v1/dictate?style=prompt` with audio, text back. No auth; see below. |
@@ -160,7 +160,8 @@ After a pause, `voice-ideas-sort` splits a burst into separate notes with an Oll
 ## Privacy
 
 - Audio never leaves the machines you name in the config.
-- The history (`~/.local/share/ormus-voice/history.jsonl`) holds counts only: words, characters, timing, method. Transcript text is kept only when you set `VOICE_FLOW_LOG_TEXT=1`.
+- The history (`~/.local/share/ormus-voice/history.jsonl`) holds one line per take, the dropped ones too: counts only (words, characters, timing, method, why a take was dropped). Transcript text, and what whisper heard, is kept only when you set `VOICE_FLOW_LOG_TEXT=1`.
+- The page on `127.0.0.1:7385` answers only that host name and `localhost`, and takes a change only as JSON from its own origin, so another site open in the browser cannot read your takes or change a setting.
 - The analytics page listens on localhost and makes no outside requests.
 
 ## Compatibility
@@ -190,7 +191,7 @@ curl -X POST 'http://127.0.0.1:8097/v1/dictate?style=casual' -H 'Content-Type: a
 - Errors: `{"error":"bad_audio|too_large|no_engine|bad_request","message"}`.
 - Config in `voice-flow.conf`: `VOICE_FLOW_API_BIND` (space-separated addresses, default `127.0.0.1`) and `VOICE_FLOW_API_PORT` (default 8097).
 - There is no authentication. Anyone who reaches a bound address can dictate through your engine. Bind loopback plus the address of a private network you trust, never a public one.
-- `history.jsonl` gets one counts-only line per request with `"method":"api"`; the text is logged only with `VOICE_FLOW_LOG_TEXT=1`.
+- `history.jsonl` gets one counts-only line per request with `"method":"api"`, a failed or dropped one too (`"dropped"`: `junk`, `no_engine`, ...); the text and the raw words are logged only with `VOICE_FLOW_LOG_TEXT=1`.
 
 ## Feedback
 

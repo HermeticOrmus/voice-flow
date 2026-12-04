@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Every take leaves a line in `history.jsonl`, the dropped ones too (`"method":"dropped"` and its `"dropped"` reason; from the phone, `"method":"api"` with `"dropped"`, also for `no_engine` and `bad_audio`). With `VOICE_FLOW_LOG_TEXT=1` a line keeps `"raw"`, what whisper heard, when it differs from the text: the words before the rewrite, or the words a gate dropped. `whisper-paste` leaves them in `$XDG_RUNTIME_DIR/ormus-voice/last-raw` (mode 600).
+- A failed injection keeps the words on the clipboard: a failed type (a dead `ydotoold`), a failed `wl-copy` or an unknown `VOICE_FLOW_METHOD` diverts, and a failed paste chord no longer restores the old clipboard over the words. Before, the take ended with the words nowhere and no history line.
+- The web page (`voice-flow-web`) opens on the takes: a Last take card, then every take newest first, by day, with search, the filters All / On the clipboard / Dropped, and Copy on each take (Copy what was heard for a dropped one). A new take shows within 3 s, never while text is selected. It answers only its own host name and takes a change only as JSON from its own origin.
+- The panel has a Takes tab with the same list, search, filters and Copy, and Copy last take; the dictionary moves to a second tab. Dropped takes are counted apart, and the phone's takes are counted (the count missed `"ts": "` with a space).
+
 - The Herdr desktop app (window class `herdr-app`) gets Ctrl+Shift+V, as the other terminals do. It got Ctrl+V, which Herdr binds to image paste on Linux, so a long dictation did not land.
 - `voice-flow-api`: the Super+H pipeline over HTTP for a phone (`GET /v1/health`, `POST /v1/dictate`). Ships dark: a user unit that install.sh copies and does not enable. `whisper-paste --file PATH` takes a finished take; `VOICE_PASTE_REPORT_DIR` and `VOICE_REWRITE_STATUS_FILE` let a caller read the raw text, engine, timings and rewrite outcome. Super+H is unchanged when they are unset.
 - A failing local `whisper-cli` ends the take as an empty transcript: the pill names the reason and the temp WAV is removed. It used to end `whisper-paste` with no text and no reason.
