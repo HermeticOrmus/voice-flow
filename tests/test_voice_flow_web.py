@@ -12,7 +12,9 @@ import json
 import os
 import shutil
 import socket
+import sys
 import threading
+import time
 import unittest
 
 from stubs import BIN, tmpdir
@@ -134,12 +136,15 @@ class Guard(unittest.TestCase):
     def setUp(self):
         self.tmp = tmpdir()
         os.environ["XDG_DATA_HOME"] = str(self.tmp / "data")
+        os.environ["XDG_RUNTIME_DIR"] = str(self.tmp / "run")
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         self.port = sock.getsockname()[1]
         sock.close()
         os.environ["VOICE_FLOW_WEB_PORT"] = str(self.port)
         self.web = load_web(str(self.tmp / "config"))
+        self.token = self.web.make_token()
+        self.cookie = {"Cookie": f"vf_web={self.token}"}
         self.server = self.web.ThreadingHTTPServer(("127.0.0.1", self.port), self.web.H)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -147,10 +152,14 @@ class Guard(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
-        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "VOICE_FLOW_WEB_PORT"):
+        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "VOICE_FLOW_WEB_PORT",
+                  "VOICE_FLOW_WEB_HOSTS"):
             os.environ.pop(k, None)
 
     def ask(self, method: str, path: str, headers: dict, body: bytes | None = None) -> int:
+        return self.answer(method, path, headers, body).status
+
+    def answer(self, method: str, path: str, headers: dict, body: bytes | None = None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.putrequest(method, path, skip_host=True)
         for k, v in headers.items():
@@ -158,21 +167,71 @@ class Guard(unittest.TestCase):
         if body is not None:
             conn.putheader("Content-Length", str(len(body)))
         conn.endheaders(body)
-        code = conn.getresponse().status
+        r = conn.getresponse()
+        r.read()
         conn.close()
-        return code
+        return r
 
     def test_the_page_answers_its_own_host(self):
-        self.assertEqual(self.ask("GET", "/api/takes", {"Host": f"127.0.0.1:{self.port}"}), 200)
-        self.assertEqual(self.ask("GET", "/api/takes?q=x&kind=dropped", {"Host": f"localhost:{self.port}"}), 200)
+        self.assertEqual(self.ask("GET", "/api/takes", {"Host": f"127.0.0.1:{self.port}", **self.cookie}), 200)
+        self.assertEqual(self.ask("GET", "/api/takes?q=x&kind=dropped",
+                                  {"Host": f"localhost:{self.port}", **self.cookie}), 200)
 
     def test_another_host_name_is_refused(self):
         # DNS rebinding: a site's own name that resolves to 127.0.0.1 reaches the port.
-        self.assertEqual(self.ask("GET", "/api/takes", {"Host": f"evil.example:{self.port}"}), 403)
+        self.assertEqual(self.ask("GET", "/api/takes", {"Host": f"evil.example:{self.port}", **self.cookie}), 403)
+
+    def test_a_named_host_is_let_in(self):
+        # A tunnel to the page sends its own name; the person names it in VOICE_FLOW_WEB_HOSTS.
+        os.environ["VOICE_FLOW_WEB_HOSTS"] = "voice.example.org"
+        self.assertEqual(self.ask("GET", "/api/takes", {"Host": "voice.example.org", **self.cookie}), 200)
+
+    def test_no_token_no_takes(self):
+        """Another account on the machine sets any Host it wants: the token is what it lacks."""
+        host = {"Host": f"127.0.0.1:{self.port}"}
+        self.assertEqual(self.ask("GET", "/api/takes", host), 403)
+        self.assertEqual(self.ask("GET", "/api/takes", {**host, "Cookie": "vf_web=guess"}), 403)
+        self.assertEqual(self.ask("GET", "/", host), 403)
+        self.assertEqual(self.ask("POST", "/api/config", {**host, "Content-Type": "application/json"},
+                                  b'{"VOICE_FLOW_LOG_TEXT":"1"}'), 403)
+
+    def test_the_launch_link_sets_the_cookie_and_drops_the_token_from_the_address(self):
+        host = {"Host": f"127.0.0.1:{self.port}"}
+        r = self.answer("GET", f"/?t={self.token}", host)
+        self.assertEqual((r.status, r.getheader("Location")), (303, "/"))
+        cookie = r.getheader("Set-Cookie")
+        self.assertIn(f"vf_web={self.token}", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertEqual(self.ask("GET", "/?t=wrong", host), 403)
+        self.assertEqual(self.ask("GET", "/", {**host, **self.cookie}), 200)
+
+    def test_the_launcher_opens_the_running_page_with_its_key(self):
+        stubs = self.tmp / "stubs"
+        stubs.mkdir()
+        opened = self.tmp / "opened.txt"
+        (stubs / "xdg-open").write_text(f'#!/bin/sh\nprintf "%s" "$1" > {opened}\n')
+        (stubs / "xdg-open").chmod(0o755)
+        path, argv = os.environ["PATH"], sys.argv
+        os.environ["PATH"], sys.argv = f"{stubs}:{path}", ["voice-flow-web"]
+        try:
+            self.web.main()  # the port is open: it reuses the server
+        finally:
+            os.environ["PATH"], sys.argv = path, argv
+        for _ in range(50):
+            if opened.exists():
+                break
+            time.sleep(0.05)
+        self.assertEqual(opened.read_text(), f"http://127.0.0.1:{self.port}/?t={self.token}")
+
+    def test_the_token_file_is_the_owners_only(self):
+        f = self.tmp / "run" / "ormus-voice" / "web.token"
+        self.assertEqual(f.read_text(), self.token)
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
 
     def test_a_post_from_another_site_is_refused(self):
         body = b'{"VOICE_FLOW_LOG_TEXT":"0"}'
-        host = {"Host": f"127.0.0.1:{self.port}"}
+        host = {"Host": f"127.0.0.1:{self.port}", **self.cookie}
         self.assertEqual(self.ask("POST", "/api/config", {**host, "Content-Type": "text/plain"}, body), 403)
         self.assertEqual(self.ask("POST", "/api/config", {**host, "Content-Type": "application/json",
                                                           "Origin": "https://evil.example"}, body), 403)

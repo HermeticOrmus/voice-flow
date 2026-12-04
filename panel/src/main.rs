@@ -188,10 +188,9 @@ fn takes_page() -> Box {
         Rc::new(move || {
             let all = takes::parse(&std::fs::read_to_string(&history).unwrap_or_default());
             let last_paste = store::load_last_paste(&store::last_paste_path());
-            *last.borrow_mut() = all
-                .first()
-                .map(|t| t.best_text().to_string())
-                .filter(|t| !t.is_empty())
+            // The last words that landed: a dropped take's heard words are not a dictation.
+            *last.borrow_mut() = takes::last_landed(&all)
+                .map(str::to_string)
                 .unwrap_or_else(|| last_paste.clone());
             let query = search.text().to_string();
             let want = kind.get();
@@ -265,6 +264,15 @@ fn takes_page() -> Box {
     };
     let seen = Cell::new(stamp(&history));
     glib::timeout_add_local(Duration::from_millis(1500), move || {
+        // Never under a selection: the person may be copying by hand. The next tick tries again.
+        let selecting = list
+            .root()
+            .and_then(|root| root.focus())
+            .and_then(|w| w.downcast::<Label>().ok())
+            .is_some_and(|label| label.selection_bounds().is_some());
+        if selecting {
+            return ControlFlow::Continue;
+        }
         let now = stamp(&history);
         if now != seen.get() {
             seen.set(now);

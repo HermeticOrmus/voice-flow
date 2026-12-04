@@ -15,12 +15,18 @@
 # last-paste.txt, vocabulary.txt, substitutions.tsv, corrections.jsonl,
 # backend.state, voice-flow.conf.
 #
-# The page serves every take it keeps, so it answers only its own host name
-# (another name that resolves to 127.0.0.1 is DNS rebinding) and takes a
-# change only as JSON from its own origin (a form on another site is CSRF).
+# The page serves every take it keeps, so three guards stand in front of it:
+# - a secret made at each start (web.token, mode 600, in the runtime dir): the
+#   launch link sets it as a cookie, and every call needs it. Another account
+#   on the machine can reach the port and set any header, but not read the file.
+# - its own host name only: another name that resolves to 127.0.0.1 is DNS
+#   rebinding. VOICE_FLOW_WEB_HOSTS adds names (a tunnel's own name).
+# - a change only as JSON from its own origin: a form on another site is CSRF.
+import hmac
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -28,6 +34,7 @@ import threading
 import urllib.parse
 import urllib.request
 from collections import defaultdict
+from http.cookies import CookieError, SimpleCookie
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -43,6 +50,9 @@ SUBS = os.path.join(CONF_DIR, "substitutions.tsv")
 CONF = os.path.join(CONF_DIR, "voice-flow.conf")
 BACKEND_STATE = os.path.join(DATA, "backend.state")
 LAST_PASTE = os.path.join(DATA, "last-paste.txt")
+TOKEN_FILE = os.path.join(RUNTIME, "web.token")
+COOKIE = "vf_web"
+TOKEN = ""
 
 PORT = int(os.environ.get("VOICE_FLOW_WEB_PORT", "7385"))
 DEFAULT_HOSTS = "127.0.0.1:8093"
@@ -149,7 +159,7 @@ def takes(q="", kind="all", offset=0, limit=50):
         if any(w not in hay for w in words):
             continue
         out.append({"id": i, "ts": str(r.get("ts", "")), "outcome": o,
-                    "method": str(r.get("method", "")), "words": int(r.get("words", 0) or 0),
+                    "words": int(r.get("words", 0) or 0),
                     "transcribe_ms": int(r.get("transcribe_ms", 0) or 0),
                     "dropped": str(r.get("dropped") or ""), "text": text, "raw": raw})
     try:
@@ -517,7 +527,7 @@ function render(list,append){
 }
 function takesURL(offset,limit){return `/api/takes?q=${encodeURIComponent(q)}&kind=${kind}&offset=${offset}&limit=${limit}`}
 async function loadTakes(keep){
-  const n=keep?Math.max(PAGE,Math.min(shown,500)):PAGE;
+  const n=keep?Math.max(PAGE,Math.min(shown,5000)):PAGE;
   const d=await j(takesURL(0,n));
   LOGTEXT=d.log_text;renderOff();
   TAKES=new Map();render(d.takes,false);shown=d.takes.length;matched=d.matched;
@@ -645,27 +655,60 @@ class H(BaseHTTPRequestHandler):
 
     def _own_host(self):
         """Only this page's own names: another name that resolves here is DNS rebinding."""
-        return self.headers.get("Host", "") in ("127.0.0.1:%d" % PORT, "localhost:%d" % PORT)
+        own = ["127.0.0.1:%d" % PORT, "localhost:%d" % PORT] + extra_hosts()
+        return self.headers.get("Host", "") in own
 
     def _own_origin(self):
         """A change comes as JSON (a form cannot send it without a preflight) from this page."""
         origin = self.headers.get("Origin")
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
-        own = ("http://127.0.0.1:%d" % PORT, "http://localhost:%d" % PORT)
+        own = ["http://127.0.0.1:%d" % PORT, "http://localhost:%d" % PORT]
+        own += ["https://" + h for h in extra_hosts()]
         return ctype == "application/json" and (origin is None or origin in own)
+
+    def _token_ok(self, value):
+        return bool(TOKEN) and hmac.compare_digest(value.encode(), TOKEN.encode())
+
+    def _authed(self):
+        try:
+            jar = SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return False
+        return COOKIE in jar and self._token_ok(jar[COOKIE].value)
+
+    def _refuse(self):
+        self._send(403, b"<!doctype html><meta charset=utf-8><title>Ormus Voice</title>"
+                   b"<body style='background:#0B0B0D;color:#E8E4DA;font:15px system-ui;padding:40px'>"
+                   b"Open this page with the command <b>voice-flow-web</b>, or the panel's Web page "
+                   b"button: they carry the key of this run.</body>", "text/html; charset=utf-8")
 
     def do_GET(self):
         if not self._own_host():
             self._send(403, {"error": "forbidden"})
             return
         url = urllib.parse.urlsplit(self.path)
+        given = (urllib.parse.parse_qs(url.query).get("t") or [""])[0]
+        if url.path == "/" and given:
+            if not self._token_ok(given):
+                self._refuse()
+                return
+            # The cookie carries the key from here; the address bar loses it.
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (COOKIE, TOKEN))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if not self._authed():
+            self._refuse()
+            return
         if url.path == "/api/takes":
             qs = urllib.parse.parse_qs(url.query)
             arg = lambda k, d="": (qs.get(k) or [d])[0]
             kind = arg("kind", "all")
             try:
                 offset = max(0, int(arg("offset", "0")))
-                limit = min(500, max(1, int(arg("limit", "50"))))
+                limit = min(5000, max(1, int(arg("limit", "50"))))
             except ValueError:
                 self._send(400, {"error": "bad request"})
                 return
@@ -685,7 +728,7 @@ class H(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if not (self._own_host() and self._own_origin()):
+        if not (self._own_host() and self._own_origin() and self._authed()):
             self._send(403, {"error": "forbidden"})
             return
         n = int(self.headers.get("Content-Length", 0))
@@ -708,25 +751,56 @@ class H(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
 
+def make_token():
+    """A new secret for this server, in a new file only its owner reads."""
+    global TOKEN
+    TOKEN = secrets.token_urlsafe(32)
+    os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
+    try:
+        os.remove(TOKEN_FILE)
+    except FileNotFoundError:
+        pass
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(TOKEN)
+    return TOKEN
+
+
+def read_token():
+    try:
+        with open(TOKEN_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def extra_hosts():
+    return (os.environ.get("VOICE_FLOW_WEB_HOSTS") or read_conf().get("VOICE_FLOW_WEB_HOSTS", "")).split()
+
+
 def port_open():
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", PORT)) == 0
 
 
 def main():
-    url = "http://127.0.0.1:%d/" % PORT
+    base = "http://127.0.0.1:%d/" % PORT
     if "--serve" in sys.argv:
+        make_token()
         ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
         return
     if not port_open():
+        make_token()
         t = threading.Thread(
             target=lambda: ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever(),
             daemon=False)
         t.start()
-        subprocess.Popen(["xdg-open", url])
+        subprocess.Popen(["xdg-open", base + "?t=" + TOKEN])
         t.join()
     else:
-        subprocess.Popen(["xdg-open", url])
+        # The running server's key; a server from before the key has none, and shows its page.
+        token = read_token()
+        subprocess.Popen(["xdg-open", base + ("?t=" + token if token else "")])
 
 
 if __name__ == "__main__":

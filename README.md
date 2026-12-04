@@ -103,6 +103,7 @@ voice-flow tries `127.0.0.1:8093` first and falls back to `whisper-cli` when not
 | `VOICE_REWRITE_MODEL` | `qwen3:32b` | the cleanup model on Ollama |
 | `VOICE_FLOW_PILL` | `1` | the pill on screen |
 | `VOICE_FLOW_PARTIALS` | `1` | live words in the pill |
+| `VOICE_FLOW_WEB_HOSTS` | (none) | more host names the page answers, space-separated (a tunnel's own name); the key is still needed |
 | `VOICE_FLOW_LOG_TEXT` | `0` | `1` keeps transcript text in the local history, and what whisper heard when the clean-up changed it, so the panel and the page can copy any take back |
 
 A GPU server over a slow uplink: set `VOICE_PASTE_UPLOAD=opus`. A 14 s take is 446 KB as WAV and 51 KB as Opus. openai-whisper and faster-whisper servers decode it; a whisper.cpp server needs `--convert`. If ffmpeg cannot encode, the WAV goes.
@@ -161,7 +162,7 @@ After a pause, `voice-ideas-sort` splits a burst into separate notes with an Oll
 
 - Audio never leaves the machines you name in the config.
 - The history (`~/.local/share/ormus-voice/history.jsonl`) holds one line per take, the dropped ones too: counts only (words, characters, timing, method, why a take was dropped). Transcript text, and what whisper heard, is kept only when you set `VOICE_FLOW_LOG_TEXT=1`.
-- The page on `127.0.0.1:7385` answers only that host name and `localhost`, and takes a change only as JSON from its own origin, so another site open in the browser cannot read your takes or change a setting.
+- The page on `127.0.0.1:7385` needs a key made at each start (`$XDG_RUNTIME_DIR/ormus-voice/web.token`, mode 600). `voice-flow-web` and the panel's Web page button open it with the key, which becomes a cookie; another account on the machine reaches the port but cannot read the key. The page answers only `127.0.0.1` and `localhost` (and the names in `VOICE_FLOW_WEB_HOSTS`), and takes a change only as JSON from its own origin, so another site open in the browser cannot read your takes or change a setting.
 - The analytics page listens on localhost and makes no outside requests.
 
 ## Compatibility
@@ -191,7 +192,7 @@ curl -X POST 'http://127.0.0.1:8097/v1/dictate?style=casual' -H 'Content-Type: a
 - Errors: `{"error":"bad_audio|too_large|no_engine|bad_request","message"}`.
 - Config in `voice-flow.conf`: `VOICE_FLOW_API_BIND` (space-separated addresses, default `127.0.0.1`) and `VOICE_FLOW_API_PORT` (default 8097).
 - There is no authentication. Anyone who reaches a bound address can dictate through your engine. Bind loopback plus the address of a private network you trust, never a public one.
-- `history.jsonl` gets one counts-only line per request with `"method":"api"`, a failed or dropped one too (`"dropped"`: `junk`, `no_engine`, ...); the text and the raw words are logged only with `VOICE_FLOW_LOG_TEXT=1`.
+- `history.jsonl` gets one counts-only line per request with `"method":"api"`, also a take the engine drops or cannot run (`"dropped"`: `junk`, `no_engine`, `bad_audio`, ...); a request refused before the engine (wrong type, too large, busy) writes no line; the text and the raw words are logged only with `VOICE_FLOW_LOG_TEXT=1`.
 
 ## Feedback
 

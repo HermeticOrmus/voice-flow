@@ -24,15 +24,6 @@ impl Take {
         self.ts.get(11..16).unwrap_or("")
     }
 
-    /// The words to copy: what landed, or for a dropped take what was heard.
-    pub fn best_text(&self) -> &str {
-        if self.text.is_empty() {
-            &self.raw
-        } else {
-            &self.text
-        }
-    }
-
     /// Every word of the search, in any order, in the text, what was heard, or the drop reason.
     pub fn matches(&self, query: &str) -> bool {
         let hay = format!("{} {} {}", self.text, self.raw, self.dropped).to_lowercase();
@@ -58,6 +49,14 @@ fn outcome(v: &Value) -> String {
         "" => "take".into(),
         other => other.into(),
     }
+}
+
+/// The newest words that landed (newest first in `all`): a dropped take's heard words, often
+/// a hallucinated "thank you", are not a dictation.
+pub fn last_landed(all: &[Take]) -> Option<&str> {
+    all.iter()
+        .find(|t| t.outcome != "dropped" && !t.text.is_empty())
+        .map(|t| t.text.as_str())
 }
 
 /// Every take of the log, newest first. A line that is not a JSON object is skipped.
@@ -101,11 +100,23 @@ not json
     }
 
     #[test]
-    fn a_dropped_take_offers_what_was_heard() {
+    fn a_dropped_take_keeps_its_reason_and_what_was_heard() {
         let t = parse(LOG);
         assert_eq!(t[1].dropped, "junk -5.9");
-        assert_eq!(t[1].best_text(), "what the room said");
-        assert_eq!(t[2].best_text(), "the words that missed");
+        assert_eq!(
+            (t[1].text.as_str(), t[1].raw.as_str()),
+            ("", "what the room said")
+        );
+    }
+
+    #[test]
+    fn the_last_landed_words_skip_a_dropped_take() {
+        let t = parse(
+            r#"{"ts":"2026-12-04T09:00:00-06:00","method":"type","text":"the real words"}
+{"ts":"2026-12-04T09:01:00-06:00","method":"dropped","dropped":"hallucination","raw":"thank you"}"#,
+        );
+        assert_eq!(last_landed(&t), Some("the real words"));
+        assert_eq!(last_landed(&t[..1]), None);
     }
 
     #[test]
