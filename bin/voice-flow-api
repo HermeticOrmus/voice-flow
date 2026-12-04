@@ -88,7 +88,9 @@ def default_style() -> str:
 
 
 def history_log(style: str, out: dict, ms_total: int, rewrite_on: bool) -> None:
-    """One counts-only line, method "api". The text rides along only with VOICE_FLOW_LOG_TEXT=1."""
+    """One counts-only line per take, method "api", the dropped and failed ones too. With
+    VOICE_FLOW_LOG_TEXT=1 the text rides along, and what whisper heard when it differs (the
+    rewrite, a substitution, or the words a gate dropped)."""
     text = out.get("text", "")
     path = Path(conf_value("VOICE_FLOW_HISTORY_LOG") or
                 Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -101,7 +103,11 @@ def history_log(style: str, out: dict, ms_total: int, rewrite_on: bool) -> None:
     if out.get("dropped"):
         rec["dropped"] = out["dropped"]
     if conf_value("VOICE_FLOW_LOG_TEXT") == "1":
-        rec["text"] = text
+        if not out.get("dropped"):
+            rec["text"] = text
+        raw = out.get("raw", "")
+        if raw and raw != text:
+            rec["raw"] = raw
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as f:
@@ -151,6 +157,18 @@ def to_wav(src: Path, dst: Path) -> None:
 
 
 def dictate(audio: bytes, ext: str, style: str) -> dict:
+    """One take. A take that fails (no engine, audio that does not decode) still gets its line in
+    the take log, so the phone's failures show beside the desktop's."""
+    t0 = time.monotonic()
+    try:
+        return run_take(audio, ext, style)
+    except Fail as e:
+        history_log(style, {"text": "", "dropped": e.kind, "ms": {}},
+                    int((time.monotonic() - t0) * 1000), False)
+        raise
+
+
+def run_take(audio: bytes, ext: str, style: str) -> dict:
     engine = first_engine()
     if engine is None:
         raise Fail(503, "no_engine", "no whisper host answers")

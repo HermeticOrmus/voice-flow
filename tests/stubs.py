@@ -56,7 +56,7 @@ STUBS = {
 addr="${STUB_ADDRESS:-0x1}"; [ "$n" -ge "${STUB_FOCUS_MOVE_AT:-999}" ] && addr="${STUB_ADDRESS2:-0x2}"
 printf '{"address":"%s","class":"%s","fullscreen":0}\n' "$addr" "${STUB_CLASS:-firefox}"''',
     # STUB_YDOTOOL_FAIL=type|key: that subcommand fails, as with a dead ydotoold.
-    "ydotool": r'''if [ "$1" = "${STUB_YDOTOOL_FAIL:-}" ]; then cat >/dev/null; exit 1; fi
+    "ydotool": r'''if [ "$1" = "${STUB_YDOTOOL_FAIL:-}" ]; then [ "$1" = type ] && cat >/dev/null; exit 1; fi
 if [ "$1" = type ]; then cat >> "$STUB_LOG/typed.txt"; fi''',
     "wl-copy": r'''cat >> "$STUB_LOG/clipboard.txt"; printf '\n--\n' >> "$STUB_LOG/clipboard.txt"''',
     "wl-paste": r'''printf 'OLD'

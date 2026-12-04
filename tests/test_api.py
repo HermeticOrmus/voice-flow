@@ -221,12 +221,33 @@ class Api(unittest.TestCase):
         (line,) = self.history()
         self.assertEqual((line["method"], line["words"], line["chars"]), ("api", 2, 13))
         self.assertNotIn("text", line)
+        self.assertNotIn("raw", line)
         self.assertNotIn("Cleaned", json.dumps(line))
 
     def test_history_carries_text_only_when_asked(self):
         self.start(VOICE_FLOW_LOG_TEXT="1")
         self.call("POST", "/v1/dictate", self.wav(), "audio/wav")
         self.assertEqual(self.history()[0]["text"], "Cleaned text.")
+
+    def test_history_keeps_the_heard_words_beside_the_text_when_asked(self):
+        self.start(VOICE_FLOW_LOG_TEXT="1")
+        self.call("POST", "/v1/dictate", self.wav(), "audio/wav")
+        (line,) = self.history()
+        self.assertEqual((line["text"], line["raw"]), ("Cleaned text.", "Hello there frend."))
+
+    def test_a_dropped_take_has_a_line_with_its_reason(self):
+        self.start(whisper=JUNK, VOICE_FLOW_LOG_TEXT="1")
+        self.call("POST", "/v1/dictate", self.wav(), "audio/wav")
+        (line,) = self.history()
+        self.assertEqual((line["method"], line["dropped"], line["words"]), ("api", "junk", 0))
+        self.assertNotIn("text", line)  # nothing landed
+        self.assertTrue(line["raw"])  # what the gate dropped, to grab if it was wrong
+
+    def test_a_take_with_no_engine_has_a_line(self):
+        self.start(engine_up=False)
+        self.call("POST", "/v1/dictate", self.wav(), "audio/wav")
+        (line,) = self.history()
+        self.assertEqual((line["method"], line["dropped"], line["words"]), ("api", "no_engine", 0))
 
     def test_super_h_files_are_untouched(self):
         self.start()

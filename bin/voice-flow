@@ -134,6 +134,10 @@ paste_chord() {
     fi
 }
 
+# Returns 0 when the words landed; 1 when typing or the clipboard failed; 2 for an unknown
+# method; 3 when the paste chord failed (the words are on the clipboard). The caller diverts on
+# every failure, so the words are never lost. Called in an || list, so set -e does not end it:
+# each step checks its own status.
 inject() {
     local text="$1" method="$METHOD"
     # Whisper wraps long transcripts with line breaks; a typed \n is an
@@ -144,16 +148,17 @@ inject() {
     fi
     case "$method" in
       type)
-        printf '%s' "$text" | "$YDOTOOL" type --file - 2>/dev/null ;;
+        printf '%s' "$text" | "$YDOTOOL" type --file - 2>/dev/null || return 1 ;;
       paste)
         local saved; saved="$(wl-paste -n 2>/dev/null || true)"
-        printf '%s' "$text" | wl-copy
+        printf '%s' "$text" | wl-copy || return 1
         sleep 0.05
-        paste_chord
+        # A failed chord leaves the words on the clipboard: never restore the old one over them.
+        paste_chord || return 3
         sleep 0.15
         printf '%s' "$saved" | wl-copy 2>/dev/null || true ;;
       *)
-        echo "voice-flow: unknown VOICE_FLOW_METHOD='$method'" >&2; exit 2 ;;
+        echo "voice-flow: unknown VOICE_FLOW_METHOD='$method'" >&2; return 2 ;;
     esac
 }
 
@@ -192,12 +197,13 @@ note_divert() {  # $1 = the paste key for the focused window
         "Press $1 to paste it where you want it." 2>/dev/null || true
 }
 
-# Append one privacy-respecting line per dictation — COUNTS ONLY, never
-# the transcript text — for the panel's numbers. last-paste.txt already
-# holds the latest text; this rolling log is metadata, not content.
+# Append one line per take, the dropped ones too: COUNTS ONLY by default,
+# never the transcript text, for the panel's numbers and the take list.
+# last-paste.txt already holds the latest text; this rolling log is
+# metadata, not content, unless VOICE_FLOW_LOG_TEXT=1.
 HISTORY_LOG="${VOICE_FLOW_HISTORY_LOG:-${XDG_DATA_HOME:-$HOME/.local/share}/ormus-voice/history.jsonl}"
-history_log() {  # $1=text $2=method $3=diverted(0|1) $4=start-epoch $5=end-epoch
-    local text="$1" method="$2" diverted="$3" t0="$4" t1="$5"
+history_log() {  # $1=text $2=method $3=diverted(0|1) $4=start-epoch $5=end-epoch [$6=dropped reason] [$7=raw]
+    local text="$1" method="$2" diverted="$3" t0="$4" t1="$5" dropped="${6:-}" raw="${7:-}"
     local words chars ms ts rewrite
     words=$(printf '%s' "$text" | wc -w | tr -d ' ')
     chars=${#text}
@@ -207,12 +213,21 @@ history_log() {  # $1=text $2=method $3=diverted(0|1) $4=start-epoch $5=end-epoc
     mkdir -p "$(dirname "$HISTORY_LOG")"
     # Transcript text is logged ONLY when explicitly enabled
     # (VOICE_FLOW_LOG_TEXT=1 in the conf) — counts-only by default.
-    local text_field=""
-    if [ "${VOICE_FLOW_LOG_TEXT:-0}" = "1" ] && command -v jq >/dev/null 2>&1; then
-        text_field=",\"text\":$(printf '%s' "$text" | jq -Rs . 2>/dev/null || echo '""')"
+    # A dropped take names its reason; nothing landed, so it has no text.
+    local drop_field="" text_field="" raw_field=""
+    if [ -n "$dropped" ] && command -v jq >/dev/null 2>&1; then
+        drop_field=",\"dropped\":$(printf '%s' "$dropped" | jq -Rs . 2>/dev/null || echo '"unknown"')"
     fi
-    printf '{"ts":"%s","words":%s,"chars":%s,"model":"%s","method":"%s","rewrite":%s,"transcribe_ms":%s,"diverted":%s%s}\n' \
-        "$ts" "${words:-0}" "$chars" "$VOICE_PASTE_MODEL" "$method" "$rewrite" "${ms:-0}" "$diverted" "$text_field" \
+    if [ "${VOICE_FLOW_LOG_TEXT:-0}" = "1" ] && command -v jq >/dev/null 2>&1; then
+        [ -z "$dropped" ] && text_field=",\"text\":$(printf '%s' "$text" | jq -Rs . 2>/dev/null || echo '""')"
+        # What whisper heard, when it differs from what landed (the rewrite, a substitution,
+        # or a dropped take): the words to grab when the clean-up or a gate got it wrong.
+        if [ -n "$raw" ] && [ "$raw" != "$text" ]; then
+            raw_field=",\"raw\":$(printf '%s' "$raw" | jq -Rs . 2>/dev/null || echo '""')"
+        fi
+    fi
+    printf '{"ts":"%s","words":%s,"chars":%s,"model":"%s","method":"%s","rewrite":%s,"transcribe_ms":%s,"diverted":%s%s%s%s}\n' \
+        "$ts" "${words:-0}" "$chars" "$VOICE_PASTE_MODEL" "$method" "$rewrite" "${ms:-0}" "$diverted" "$drop_field" "$text_field" "$raw_field" \
         >> "$HISTORY_LOG" 2>/dev/null || true
 }
 
@@ -321,6 +336,18 @@ focus_before="$(focus_id)"
 t0="$(date +%s.%N)"
 text="$(VOICE_PASTE_PHASE=stop whisper-paste 2>/dev/null || true)"
 t1="$(date +%s.%N)"
+# What whisper heard before the clean-up (the engine writes it; absent when it heard nothing).
+raw="$(cat "$STATE_DIR/last-raw" 2>/dev/null || true)"
+
+# The words wait on the clipboard for a deliberate paste. $2: 1 = copy them there first.
+divert() {
+    [ "$2" = "1" ] && { printf '%s' "$text" | wl-copy 2>/dev/null || true; }
+    local key; key="$(paste_key_name)"
+    pill_set "copied:$key $1"
+    note_divert "$key"
+    history_log "$text" "clipboard-divert" 1 "$t0" "$t1" "" "$raw"
+}
+
 if [ -n "$text" ]; then
     focus_after="$(focus_id)"
     # One-line preview for the pill — what actually landed.
@@ -328,19 +355,24 @@ if [ -n "$text" ]; then
     if [ -n "$focus_before" ] && [ -n "$focus_after" ] && [ "$focus_before" != "$focus_after" ]; then
         # Focus changed during transcription — do NOT type into the wrong
         # window. Leave the text on the clipboard for a deliberate paste.
-        printf '%s' "$text" | wl-copy 2>/dev/null || true
-        key="$(paste_key_name)"
-        pill_set "copied:$key $preview"
-        note_divert "$key"
-        history_log "$text" "clipboard-divert" 1 "$t0" "$t1"
+        divert "$preview" 1
     else
-        inject "$text"
-        pill_set "done:$preview"
-        history_log "$text" "$(resolve_method "$text")" 0 "$t0" "$t1"
+        rc=0
+        inject "$text" || rc=$?
+        case "$rc" in
+          0) pill_set "done:$preview"
+             history_log "$text" "$(resolve_method "$text")" 0 "$t0" "$t1" "" "$raw" ;;
+          3) echo "voice-flow: paste chord failed" >&2
+             divert "$preview" 0 ;;
+          *) divert "$preview" 1
+             if [ "$rc" = "2" ]; then exit 2; fi ;;
+        esac
     fi
 else
     # Nothing to inject. The engine says why (silent, junk <logprob>, empty,
-    # hallucination); the pill shows the word in its cancel state.
+    # hallucination); the pill shows the word in its cancel state, and the
+    # take log keeps the reason and, with the text on, what was heard.
     reason="$(cat "$STATE_DIR/last-drop" 2>/dev/null || true)"
     pill_set "cancel:${reason}"
+    history_log "" "dropped" 0 "$t0" "$t1" "${reason:-no text}" "$raw"
 fi

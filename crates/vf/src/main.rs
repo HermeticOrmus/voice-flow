@@ -175,10 +175,24 @@ impl Flow {
         let text = self.engine("stop", true);
         let ms = t0.elapsed().as_millis() as u64;
 
+        // What whisper heard before the clean-up (the engine writes it; absent when it heard nothing).
+        let raw = fs::read_to_string(self.dirs.state.join("last-raw")).unwrap_or_default();
+
         if text.is_empty() {
-            // The engine says why: silent, junk <logprob>, empty, hallucination.
+            // The engine says why: silent, junk <logprob>, empty, hallucination. The take log keeps
+            // the reason and, with the text on, what was heard.
             let reason = fs::read_to_string(self.dirs.state.join("last-drop")).unwrap_or_default();
-            self.pill_set(&format!("cancel:{}", strip_trailing_newlines(&reason)));
+            let reason = strip_trailing_newlines(&reason);
+            self.pill_set(&format!("cancel:{reason}"));
+            let reason = if reason.is_empty() { "no text" } else { reason };
+            self.history(&Take {
+                text: "",
+                method: "dropped",
+                diverted: false,
+                ms,
+                dropped: Some(reason),
+                raw: &raw,
+            });
             return 0;
         }
 
@@ -186,44 +200,71 @@ impl Flow {
         let preview = preview(&text);
         if !focus_before.is_empty() && !focus_after.is_empty() && focus_before != focus_after {
             // Focus changed during transcription: never type into the wrong window.
-            return self.divert(&text, &preview, ms, true);
+            self.divert(&text, &raw, &preview, ms, true);
+            return 0;
         }
         match self.injector.inject(&text) {
             Ok(()) => {}
             // The words are on the clipboard and the chord did not paste them: the divert route.
             Err(InjectError::PasteChordFailed(e)) => {
                 eprintln!("voice-flow: paste chord failed: {e}");
-                return self.divert(&text, &preview, ms, false);
+                self.divert(&text, &raw, &preview, ms, false);
+                return 0;
             }
+            // Typing or the clipboard failed (a dead ydotoold), or the method is unknown: the
+            // words go to the clipboard, so they are never lost.
             Err(e) => {
                 eprintln!("{e}");
+                self.divert(&text, &raw, &preview, ms, true);
                 return if matches!(e, InjectError::UnknownMethod(_)) {
                     2
                 } else {
-                    1
+                    0
                 };
             }
         }
         self.pill_set(&format!("done:{preview}"));
         let method = self.injector.resolve_method(&text);
-        self.history(&text, &method, false, ms);
+        self.history(&Take {
+            text: &text,
+            method: &method,
+            diverted: false,
+            ms,
+            dropped: None,
+            raw: &raw,
+        });
         0
     }
 
     /// The words wait on the clipboard for a deliberate paste.
-    fn divert(&self, text: &str, preview: &str, ms: u64, copy: bool) -> i32 {
+    fn divert(&self, text: &str, raw: &str, preview: &str, ms: u64, copy: bool) {
         if copy {
             vf_inject::divert_to_clipboard(text);
         }
         let key = vf_inject::current_paste_key_name();
         self.pill_set(&format!("copied:{key} {preview}"));
         vf_inject::note_divert(key);
-        self.history(text, "clipboard-divert", true, ms);
-        0
+        self.history(&Take {
+            text,
+            method: "clipboard-divert",
+            diverted: true,
+            ms,
+            dropped: None,
+            raw,
+        });
     }
 
-    /// One line per dictation: counts only, never the transcript unless VOICE_FLOW_LOG_TEXT=1.
-    fn history(&self, text: &str, method: &str, diverted: bool, ms: u64) {
+    /// One line per take, the dropped ones too: counts only, never the transcript unless
+    /// VOICE_FLOW_LOG_TEXT=1. Then the text rides along, and what whisper heard when it differs.
+    fn history(&self, take: &Take) {
+        let Take {
+            text,
+            method,
+            diverted,
+            ms,
+            dropped,
+            raw,
+        } = *take;
         let path = self
             .s
             .get("VOICE_FLOW_HISTORY_LOG")
@@ -244,7 +285,10 @@ impl Flow {
             rewrite: !self.rewrite.is_empty(),
             transcribe_ms: ms,
             diverted,
-            text: log_text.then_some(text),
+            dropped,
+            // A dropped take landed nothing, so it has no text.
+            text: (log_text && dropped.is_none()).then_some(text),
+            raw: (log_text && !raw.is_empty() && raw != text).then_some(raw),
         }
         .to_line();
         if let Some(dir) = path.parent() {
@@ -254,6 +298,17 @@ impl Flow {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// One take for the log: what landed, how, and what whisper heard.
+#[derive(Clone, Copy)]
+struct Take<'a> {
+    text: &'a str,
+    method: &'a str,
+    diverted: bool,
+    ms: u64,
+    dropped: Option<&'a str>,
+    raw: &'a str,
 }
 
 /// One line for the pill: what landed, newlines as spaces, at most 120 bytes (never mid-character).

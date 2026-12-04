@@ -111,6 +111,15 @@ NOTIFY_ID_FILE="$STATE_DIR/notify.id"
 # hallucination. voice-flow shows it in the pill's cancel state.
 DROP_FILE="$STATE_DIR/last-drop"
 drop() { printf '%s' "$1" > "$DROP_FILE" 2>/dev/null || true; }
+# What whisper heard, before substitutions and the rewrite: voice-flow keeps it in the take log
+# beside the text (VOICE_FLOW_LOG_TEXT=1), and a dropped take's words wait here too. Mode 600:
+# the /tmp fallback is shared. A voice-flow-api take reads its own report dir instead.
+RAW_FILE="$STATE_DIR/last-raw"
+keep_raw() {
+    [ -n "${VOICE_PASTE_REPORT_DIR:-}" ] && return 0
+    [ -n "$1" ] || return 0
+    (umask 077; printf '%s' "$1" > "$RAW_FILE") 2>/dev/null || true
+}
 # voice-flow-api sets VOICE_PASTE_REPORT_DIR: one small file per fact (raw, engine,
 # transcribe_ms, rewrite_ms, rewrite) for the caller to read. Unset = Super+H, nothing written.
 rep() { [ -n "${VOICE_PASTE_REPORT_DIR:-}" ] && printf '%s' "$2" > "$VOICE_PASTE_REPORT_DIR/$1" 2>/dev/null || true; }
@@ -177,7 +186,7 @@ fi
 # bracketed-paste. Always clears notify state before exit.
 transcribe_and_paste() {
     local wav="$1"
-    rm -f "$DROP_FILE"
+    rm -f "$DROP_FILE" "$RAW_FILE"
     [ -f "$wav" ] || { note 2500 "🤫 Empty" "no recording captured"; drop empty; clear_notify_state; return 0; }
 
     # Silence gate.
@@ -311,6 +320,7 @@ transcribe_and_paste() {
     fi
     rep transcribe_ms "$(( $(now_ms) - t_start ))"
     rep raw "$trimmed"
+    keep_raw "$trimmed"
 
     if [ -z "$trimmed" ]; then
         note 2500 "🤫 Empty transcript" "whisper produced no text"

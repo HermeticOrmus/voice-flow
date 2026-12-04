@@ -102,6 +102,29 @@ impl Cfg {
         self.dirs.state.join("last-drop")
     }
 
+    fn raw_file(&self) -> PathBuf {
+        self.dirs.state.join("last-raw")
+    }
+
+    /// What whisper heard, before substitutions and the rewrite: vf keeps it in the take log
+    /// beside the text (`VOICE_FLOW_LOG_TEXT=1`), and a dropped take's words wait here too. Mode
+    /// 600: the /tmp fallback is shared. A voice-flow-api take reads its own report dir instead.
+    fn keep_raw(&self, raw: &str) {
+        if self.report_dir.is_some() || raw.is_empty() {
+            return;
+        }
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = fs::remove_file(self.raw_file());
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.raw_file())
+        {
+            let _ = f.write_all(raw.as_bytes());
+        }
+    }
+
     fn state_file(&self) -> PathBuf {
         self.dirs.state.join("recording.state")
     }
@@ -379,6 +402,7 @@ fn rms_of(wav: &Path) -> Option<f64> {
 /// Runs the gates on a finished take and prints the text to stdout. Always clears the notify state.
 pub fn transcribe_and_paste(cfg: &Cfg, wav: &Path) {
     let _ = fs::remove_file(cfg.drop_file());
+    let _ = fs::remove_file(cfg.raw_file());
     let text = transcribe(cfg, wav);
     cfg.notifier.clear();
     if let Some(text) = text {
@@ -580,6 +604,7 @@ fn transcribe(cfg: &Cfg, wav: &Path) -> Option<String> {
     }
     cfg.rep("transcribe_ms", &t_start.elapsed().as_millis().to_string());
     cfg.rep("raw", &trimmed);
+    cfg.keep_raw(&trimmed);
 
     if trimmed.is_empty() {
         cfg.notifier
