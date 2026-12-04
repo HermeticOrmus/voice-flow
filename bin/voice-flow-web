@@ -326,8 +326,8 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Ormus Voice</title><style>
-:root{--bg:#09090b;--card:#0c0c0e;--muted:#18181b;--border:#27272a;--ring:#52525b;
---fg:#fafafa;--mfg:#a1a1aa;--sub:#71717a;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--info:#60a5fa;
+:root{--bg:#09090b;--card:#0c0c0e;--muted:#18181b;--border:#27272a;--ring:#a1a1aa;
+--fg:#fafafa;--mfg:#a1a1aa;--sub:#8b8b94;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--info:#60a5fa;
 --sans:"Geist","Inter","IBM Plex Sans",ui-sans-serif,system-ui,sans-serif;
 --mono:"Geist Mono","JetBrains Mono","IBM Plex Mono",ui-monospace,monospace}
 *{box-sizing:border-box;margin:0}
@@ -345,10 +345,10 @@ header .wrap{display:flex;align-items:center;gap:20px;height:56px}
 nav{display:flex;gap:2px}
 nav a{color:var(--mfg);text-decoration:none;font-size:13px;padding:6px 10px;border-radius:6px;transition:color .15s,background .15s}
 nav a:hover{color:var(--fg);background:var(--muted)}
-#engine{margin-left:auto}
+#engine{margin-left:auto;min-width:0}
 .pill{display:inline-flex;align-items:center;gap:8px;font:12px var(--mono);color:var(--mfg);border:1px solid var(--border);
 border-radius:999px;padding:3px 10px;white-space:nowrap}
-.pill b{color:var(--fg);font-weight:500}
+.pill{max-width:100%;min-width:0}.pill b{color:var(--fg);font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none}
 .ok{background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.18)}.bad{background:var(--bad);box-shadow:0 0 0 3px rgba(239,68,68,.18)}
 /* sections */
@@ -374,7 +374,7 @@ button svg{width:14px;height:14px;flex:none}
 input{font:inherit;font-size:13px;height:36px;background:transparent;color:var(--fg);border:1px solid var(--border);border-radius:6px;
 padding:0 12px;transition:border-color .15s,box-shadow .15s;min-width:0}
 input::placeholder{color:var(--sub)}
-input:focus{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px rgba(82,82,91,.35)}
+input:focus{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px rgba(161,161,170,.25)}
 input[type=search]::-webkit-search-cancel-button{display:none}
 kbd{font:11px/18px var(--mono);color:var(--mfg);border:1px solid var(--border);background:var(--muted);border-radius:4px;padding:0 5px}
 .tabs{display:inline-flex;background:var(--muted);border-radius:8px;padding:3px;gap:2px}
@@ -401,7 +401,7 @@ transition:background .15s}
 .reason{color:#fca5a5}
 .empty{color:var(--sub);padding:40px 16px;text-align:center;font-size:13px}
 .acts{grid-column:3;grid-row:1;display:flex;gap:4px;align-items:flex-start}
-.list .acts{opacity:.6;transition:opacity .15s}.list .take:hover .acts,.list .acts:focus-within{opacity:1}
+.list .acts{opacity:.8;transition:opacity .15s}.list .take:hover .acts,.list .acts:focus-within{opacity:1}
 .badge{display:inline-flex;align-items:center;gap:6px;width:fit-content;font-size:11px;font-weight:500;line-height:18px;
 border:1px solid var(--border);border-radius:999px;padding:0 8px;color:var(--mfg);white-space:nowrap}
 .badge::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--sub)}
@@ -419,6 +419,7 @@ details.heard .in{display:flex;gap:12px;align-items:flex-start;margin-top:8px;pa
 details.heard .in .txt{flex:1;color:var(--mfg)}
 /* the last take */
 #last{padding:20px;grid-template-columns:136px minmax(0,1fr) auto}
+#last>.mut{grid-column:1/-1}
 #last .txt{font-size:16px;line-height:1.65;max-height:40vh;overflow:auto}
 /* alerts */
 .alert{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--border);
@@ -487,7 +488,7 @@ main.wrap{padding-top:24px;padding-bottom:64px}
 <input id="q" type="search" placeholder="Search what you said" aria-label="Search your takes" autocomplete="off" title="Esc clears the search">
 <kbd>/</kbd></label>
 <div class="tabs" id="kinds" role="group" aria-label="Show">
-<button data-kind="all" class="on">All</button><button data-kind="clipboard">On the clipboard</button><button data-kind="dropped">Dropped</button></div>
+<button data-kind="all" class="on" aria-pressed="true">All</button><button data-kind="clipboard" aria-pressed="false">On the clipboard</button><button data-kind="dropped" aria-pressed="false">Dropped</button></div>
 </div>
 <div id="list" class="card list"><div class="empty">Loading…</div></div>
 <button id="more" hidden>Show older takes</button>
@@ -561,8 +562,10 @@ document.addEventListener("click",async ev=>{
   const take=b.dataset.id==="last"?LAST:TAKES.get(+b.dataset.id);if(!take)return;
   const text=take[b.dataset.copy];if(!text)return;
   if(await copyText(text)){
-    const was=b.innerHTML;b.innerHTML=IC.check+"<span>Copied</span>";b.classList.add("done");
-    setTimeout(()=>{b.innerHTML=was;b.classList.remove("done")},1500);
+    // the label is saved once: a second click inside 1.5 s must not save "Copied" as the label
+    if(!b.dataset.label)b.dataset.label=b.innerHTML;
+    clearTimeout(b._done);b.innerHTML=IC.check+"<span>Copied</span>";b.classList.add("done");
+    b._done=setTimeout(()=>{b.innerHTML=b.dataset.label;b.classList.remove("done")},1500);
     toast(`Copied ${text.trim().split(/\s+/).length} words — paste them where you want`);
   }else toast("The browser refused the clipboard: select the text and press Ctrl+C");
 });
@@ -575,7 +578,7 @@ function dayLabel(d){
   if(d===iso(today))return "Today"; if(d===iso(y))return "Yesterday";
   return new Date(d+"T12:00:00").toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short",year:"numeric"})}
 function copyBtn(field,id,label,cls){
-  return `<button class="${cls}" data-copy="${field}" data-id="${id}" title="${label}">${IC.copy}<span>${label}</span></button>`}
+  return `<button class="${cls}" data-copy="${field}" data-id="${id}">${IC.copy}<span>${label}</span></button>`}
 function takeHTML(t,big){
   const id=big?"last":t.id;
   const meta=`<div class="meta"><time datetime="${esc(t.ts)}">${big?esc(dayLabel(t.ts.slice(0,10)))+" · ":""}${esc(when(t.ts))}</time>
@@ -600,7 +603,7 @@ function takeHTML(t,big){
 let LAST=null;
 function renderLast(d){
   const t=d.takes[0], el=$("#last");
-  if(t&&(t.text||t.raw||t.outcome==="dropped")){LAST=t;el.className="card take"+(t.outcome==="dropped"?" dropped":"");el.innerHTML=takeHTML(t,true);return}
+  if(t&&(t.text||t.raw||t.outcome==="dropped")){LAST=t;el.className="card take";el.innerHTML=takeHTML(t,true);return}
   LAST={text:d.last_paste||"",raw:""};
   el.className="card take";
   el.innerHTML=LAST.text?`<div class="meta"><span class="stat">last-paste.txt</span></div>
@@ -618,7 +621,7 @@ function render(list,append){
     TAKES.set(t.id,t);
     const d=t.ts.slice(0,10);
     if(d!==day){html+=`<div class="day">${esc(dayLabel(d))}</div>`;day=d}
-    html+=`<article class="take${t.outcome==="dropped"?" dropped":""}">${takeHTML(t,false)}</article>`;
+    html+=`<article class="take">${takeHTML(t,false)}</article>`;
   }
   box.dataset.day=day;
   box.insertAdjacentHTML("beforeend",html);
@@ -650,7 +653,7 @@ $("#q").addEventListener("input",()=>{clearTimeout(qT);qT=setTimeout(()=>{q=$("#
 $("#q").addEventListener("keydown",ev=>{if(ev.key==="Escape"){$("#q").value="";q="";loadTakes(false)}});
 document.addEventListener("keydown",ev=>{if(ev.key==="/"&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){ev.preventDefault();$("#q").focus()}});
 $("#kinds").addEventListener("click",ev=>{const b=ev.target.closest("button");if(!b)return;
-  kind=b.dataset.kind;$("#kinds").querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));loadTakes(false)});
+  kind=b.dataset.kind;$("#kinds").querySelectorAll("button").forEach(x=>{x.classList.toggle("on",x===b);x.setAttribute("aria-pressed",x===b)});loadTakes(false)});
 $("#more").addEventListener("click",more);
 
 /* ---- numbers, training, settings ---- */
@@ -718,9 +721,9 @@ document.addEventListener("click",ev=>{
 });
 async function loadSettings(){CFG=await j("/api/config");renderSettings()}
 function renderSettings(){
-  const seg=(key,opts)=>`<div class="tabs" role="group">`+opts.map(([v,l])=>
+  const seg=(key,opts,name)=>`<div class="tabs" role="group" aria-label="${name}">`+opts.map(([v,l])=>
     `<button class="${CFG[key]===v?"on":""}" aria-pressed="${CFG[key]===v}" onclick="setCfg('${key}','${v}')">${l}</button>`).join("")+`</div>`;
-  const row=(label,desc,key,opts)=>`<div class="set"><div><h3>${label}</h3><p class="desc">${desc}</p></div>${seg(key,opts)}</div>`;
+  const row=(label,desc,key,opts)=>`<div class="set"><div><h3>${label}</h3><p class="desc">${desc}</p></div>${seg(key,opts,label)}</div>`;
   const onoff=(on,off)=>[[on,"On"],[off,"Off"]];
   $("#settings-card").innerHTML=
     row("Injection method","How the words reach the window. Auto picks type or paste.","VOICE_FLOW_METHOD",[["auto","Auto"],["type","Type"],["paste","Paste"]])+

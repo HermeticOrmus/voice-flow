@@ -95,12 +95,14 @@ pub fn css(t: &Theme) -> String {
          row:selected {{ background: alpha({ink}, 0.06); }}
          button {{ background: {raised}; color: {ink}; background-image: none; border: 1px solid alpha({ink}, 0.14); border-radius: 6px; min-height: 30px; padding: 0 12px; font-weight: 500; }}
          button:hover {{ background: alpha({ink}, 0.07); }}
+         windowcontrols > button {{ min-height: 0; padding: 0; border: none; background: none; }}
          button:checked {{ background: {accent}; color: {ground}; }}
          button:checked label {{ color: {ground}; }}
          button.quiet {{ border-color: transparent; background: transparent; }}
          button.quiet:hover {{ background: alpha({ink}, 0.07); }}
          button.quiet:checked {{ background: {ink}; color: {ground}; }}
          switch {{ border: 1px solid transparent; outline: none; background: alpha({ink}, 0.16); }}
+         switch:focus-visible {{ border-color: alpha({ink}, 0.6); }}
          switch slider {{ background: {ink}; border: none; }}
          switch:checked {{ background: {muted}; }}
          .warn {{ color: {warn}; }}
@@ -165,9 +167,20 @@ mod tests {
     fn borders_follow_the_desktop_ink_not_a_fixed_color() {
         // A theme switch must not leave a fixed grey line: every border and divider is the ink
         // at a low alpha.
-        let css = css(&from_map(&parse(ORMUS_SUN)));
-        assert!(css.contains("separator { background: alpha(#F5E6C8"));
-        assert!(css.contains("list { border: 1px solid alpha(#F5E6C8"));
+        let t = from_map(&parse(ORMUS_SUN));
+        let css = css(&t);
+        let borders: Vec<&str> = css
+            .split(['{', '}', ';'])
+            .map(str::trim)
+            .filter(|d| d.starts_with("border") && !d.starts_with("border-radius"))
+            .filter(|d| !d.contains("transparent") && !d.contains("none"))
+            .collect();
+        assert!(borders.len() >= 5, "{borders:?}");
+        for d in &borders {
+            assert!(d.contains(&t.ink), "a border not in the ink: {d}");
+        }
+        let separator = css.split("separator {").nth(1).unwrap();
+        assert!(separator.split('}').next().unwrap().contains(&t.ink));
     }
 
     #[test]
