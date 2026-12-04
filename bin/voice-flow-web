@@ -34,7 +34,6 @@ import threading
 import urllib.parse
 import urllib.request
 from collections import defaultdict
-from http.cookies import CookieError, SimpleCookie
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -51,6 +50,7 @@ CONF = os.path.join(CONF_DIR, "voice-flow.conf")
 BACKEND_STATE = os.path.join(DATA, "backend.state")
 LAST_PASTE = os.path.join(DATA, "last-paste.txt")
 TOKEN_FILE = os.path.join(RUNTIME, "web.token")
+LAUNCH_FILE = os.path.join(RUNTIME, "web-open.html")
 COOKIE = "vf_web"
 TOKEN = ""
 
@@ -444,7 +444,13 @@ const $=q=>document.querySelector(q);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const PAGE=50;
 let CFG={}, LOGTEXT=true, TAKES=new Map(), shown=0, matched=0, head="", q="", kind="all";
-async function j(u,opt){const r=await fetch(u,opt);return r.json()}
+let STALE=false;
+async function j(u,opt){const r=await fetch(u,opt);
+  if(r.status===403){
+    if(!STALE){STALE=true;document.body.insertAdjacentHTML("afterbegin",`<div class="card off" style="margin-top:16px">
+      This page's key is from an earlier start of the server. Run <b>voice-flow-web</b> again, or press the panel's Web page button.</div>`)}
+    throw new Error("the key is old")}
+  return r.json()}
 const post=(u,b)=>j(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
 function tile(v,l){return `<div class="card tile"><div class="v">${v}</div><div class="l">${l}</div></div>`}
 function tip(ev,html){const t=$("#tip");t.innerHTML=html;t.style.display="block";
@@ -537,6 +543,7 @@ async function loadTakes(keep){
 async function more(){
   const d=await j(takesURL(shown,PAGE));render(d.takes,true);shown+=d.takes.length;$("#more").hidden=shown>=d.matched}
 async function poll(){
+  if(STALE)return;
   const d=await j("/api/takes?limit=1");
   const h=d.total+":"+(d.takes[0]?d.takes[0].id:"")+":"+d.log_text;
   if(h===head)return;
@@ -587,6 +594,7 @@ function line(svg,s){
     c.addEventListener("mouseleave",untip)});
 }
 async function loadNumbers(){
+  if(STALE)return;
   const s=await j("/api/summary");
   $("#tiles").innerHTML=
     tile(s.today_words,"words today")+tile(s.today_count,"dictations today")+
@@ -626,7 +634,7 @@ function renderSettings(){
     sw("VOICE_FLOW_REWRITE","AI rewrite","on","off")+
     sw("VOICE_FLOW_PILL","Floating pill","1","0")+
     sw("VOICE_FLOW_PARTIALS","Live partial words while speaking","1","0")+
-    sw("VOICE_FLOW_LOG_TEXT","Keep my words in the take list (this machine only)","1","0");
+    sw("VOICE_FLOW_LOG_TEXT","Keep my words in the take list (stored on this machine)","1","0");
 }
 async function setCfg(k,v){CFG=await j("/api/config");CFG[k]=v;CFG=await post("/api/config",CFG);renderSettings();head="";poll()}
 async function train(b){await post("/api/training",b);loadTraining()}
@@ -670,11 +678,13 @@ class H(BaseHTTPRequestHandler):
         return bool(TOKEN) and hmac.compare_digest(value.encode(), TOKEN.encode())
 
     def _authed(self):
-        try:
-            jar = SimpleCookie(self.headers.get("Cookie", ""))
-        except CookieError:
-            return False
-        return COOKIE in jar and self._token_ok(jar[COOKIE].value)
+        # By hand: the cookies of 127.0.0.1 are shared by every port, and SimpleCookie stops at
+        # another app's cookie with a quote or a space in it.
+        for part in self.headers.get("Cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE and self._token_ok(value):
+                return True
+        return False
 
     def _refuse(self):
         self._send(403, b"<!doctype html><meta charset=utf-8><title>Ormus Voice</title>"
@@ -692,12 +702,18 @@ class H(BaseHTTPRequestHandler):
             if not self._token_ok(given):
                 self._refuse()
                 return
-            # The cookie carries the key from here; the address bar loses it.
-            self.send_response(303)
-            self.send_header("Location", "/")
+            # The cookie carries the key from here; the address bar loses it. A page that moves on
+            # by itself, not a redirect: the launch comes from a file (another site), and a
+            # Strict cookie does not travel on a redirect that another site started.
+            body = (b'<!doctype html><meta charset="utf-8"><title>Ormus Voice</title>'
+                    b'<script>location.replace("/")</script>')
+            self.send_response(200)
             self.send_header("Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (COOKIE, TOKEN))
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
+            self.wfile.write(body)
             return
         if not self._authed():
             self._refuse()
@@ -774,6 +790,22 @@ def read_token():
         return ""
 
 
+def launch_file(token):
+    """A page that sends the browser to /?t=<key>. xdg-open gets its path: a command line is
+    readable by every account in /proc, this file only by its owner."""
+    url = "http://127.0.0.1:%d/?t=%s" % (PORT, token)
+    os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
+    try:
+        os.remove(LAUNCH_FILE)
+    except FileNotFoundError:
+        pass
+    fd = os.open(LAUNCH_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s">'
+                '<script>location.replace(%s)</script>' % (url, json.dumps(url)))
+    return "file://" + LAUNCH_FILE
+
+
 def extra_hosts():
     return (os.environ.get("VOICE_FLOW_WEB_HOSTS") or read_conf().get("VOICE_FLOW_WEB_HOSTS", "")).split()
 
@@ -795,12 +827,12 @@ def main():
             target=lambda: ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever(),
             daemon=False)
         t.start()
-        subprocess.Popen(["xdg-open", base + "?t=" + TOKEN])
+        subprocess.Popen(["xdg-open", launch_file(TOKEN)])
         t.join()
     else:
         # The running server's key; a server from before the key has none, and shows its page.
         token = read_token()
-        subprocess.Popen(["xdg-open", base + ("?t=" + token if token else "")])
+        subprocess.Popen(["xdg-open", launch_file(token) if token else base])
 
 
 if __name__ == "__main__":

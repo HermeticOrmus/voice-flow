@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from stubs import BIN, tmpdir
 
@@ -196,9 +197,11 @@ class Guard(unittest.TestCase):
                                   b'{"VOICE_FLOW_LOG_TEXT":"1"}'), 403)
 
     def test_the_launch_link_sets_the_cookie_and_drops_the_token_from_the_address(self):
+        # A 200 page that moves on by itself: the launch comes from a file, another site, and
+        # a Strict cookie would not travel on a redirect it started.
         host = {"Host": f"127.0.0.1:{self.port}"}
         r = self.answer("GET", f"/?t={self.token}", host)
-        self.assertEqual((r.status, r.getheader("Location")), (303, "/"))
+        self.assertEqual(r.status, 200)
         cookie = r.getheader("Set-Cookie")
         self.assertIn(f"vf_web={self.token}", cookie)
         self.assertIn("HttpOnly", cookie)
@@ -222,7 +225,18 @@ class Guard(unittest.TestCase):
             if opened.exists():
                 break
             time.sleep(0.05)
-        self.assertEqual(opened.read_text(), f"http://127.0.0.1:{self.port}/?t={self.token}")
+        # Every account reads a command line in /proc: the key travels in a file only its owner reads.
+        arg = opened.read_text()
+        self.assertNotIn(self.token, arg)
+        launch = Path(arg.removeprefix("file://"))
+        self.assertEqual(launch.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"http://127.0.0.1:{self.port}/?t={self.token}", launch.read_text())
+
+    def test_the_key_is_found_among_other_cookies(self):
+        # Cookies on 127.0.0.1 are shared by every port: another app's cookie must not lock us out.
+        host = {"Host": f"127.0.0.1:{self.port}"}
+        for jar in (f'prefs={{"a":1,"b":2}}; vf_web={self.token}', f"x=a b; vf_web={self.token}"):
+            self.assertEqual(self.ask("GET", "/api/takes", {**host, "Cookie": jar}), 200, jar)
 
     def test_the_token_file_is_the_owners_only(self):
         f = self.tmp / "run" / "ormus-voice" / "web.token"

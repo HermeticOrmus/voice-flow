@@ -51,12 +51,14 @@ fn outcome(v: &Value) -> String {
     }
 }
 
-/// The newest words that landed (newest first in `all`): a dropped take's heard words, often
-/// a hallucinated "thank you", are not a dictation.
+/// The words of the newest take that landed (newest first in `all`): a dropped take's heard
+/// words, often a hallucinated "thank you", are not a dictation. None when that take kept counts
+/// only: older words would be the wrong ones (the caller takes last-paste.txt).
 pub fn last_landed(all: &[Take]) -> Option<&str> {
     all.iter()
-        .find(|t| t.outcome != "dropped" && !t.text.is_empty())
+        .find(|t| t.outcome != "dropped")
         .map(|t| t.text.as_str())
+        .filter(|t| !t.is_empty())
 }
 
 /// Every take of the log, newest first. A line that is not a JSON object is skipped.
@@ -117,6 +119,17 @@ not json
         );
         assert_eq!(last_landed(&t), Some("the real words"));
         assert_eq!(last_landed(&t[..1]), None);
+    }
+
+    #[test]
+    fn the_last_landed_words_are_never_older_than_the_last_take() {
+        // The text switch went off: the newest take has counts only, and an old take's words
+        // would be the wrong ones to copy (the caller falls back to last-paste.txt).
+        let t = parse(
+            r#"{"ts":"2026-12-01T09:00:00-06:00","method":"type","text":"days old words"}
+{"ts":"2026-12-04T09:01:00-06:00","method":"paste","words":7}"#,
+        );
+        assert_eq!(last_landed(&t), None);
     }
 
     #[test]
