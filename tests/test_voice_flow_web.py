@@ -1,13 +1,18 @@
-"""voice-flow-web: a settings save keeps every conf key it does not own.
+"""voice-flow-web: a settings save keeps every conf key it does not own; the take list finds and
+serves every take, to this machine's own page only.
 
 Run: python3 -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
+import http.client
 import importlib.machinery
 import importlib.util
+import json
 import os
 import shutil
+import socket
+import threading
 import unittest
 
 from stubs import BIN, tmpdir
@@ -59,6 +64,120 @@ class ConfWriter(unittest.TestCase):
         cfg = self.web.read_conf()
         self.web.write_conf(cfg)
         self.assertIn("VOICE_FLOW_METHOD=auto\n", self.conf.read_text())
+
+
+
+def row(ts: str, method: str = "paste", words: int = 3, **extra) -> str:
+    rec = {"ts": ts, "words": words, "chars": words * 5, "model": "medium.en", "method": method,
+           "rewrite": True, "transcribe_ms": 1200, "diverted": int(method == "clipboard-divert")}
+    rec.update(extra)
+    return json.dumps(rec)
+
+
+class Takes(unittest.TestCase):
+    """The take list: every take newest first, found by its words, copied in one click."""
+
+    def setUp(self):
+        self.tmp = tmpdir()
+        data = self.tmp / "data" / "ormus-voice"
+        data.mkdir(parents=True)
+        self.history = data / "history.jsonl"
+        self.history.write_text("\n".join([
+            row("2026-12-01T09:00:00-05:00", text="deploy the gateway"),
+            row("2026-12-02T10:00:00-05:00", "clipboard-divert", text="the words that missed", raw="um the words that missed"),
+            "not json",
+            row("2026-12-03T11:00:00-05:00", "dropped", 0, dropped="junk -5.9", raw="what the room said"),
+            row("2026-12-04T12:00:00-05:00", "type", text="Short one", raw="short one"),
+        ]) + "\n")
+        os.environ["XDG_DATA_HOME"] = str(self.tmp / "data")
+        self.web = load_web(str(self.tmp / "config"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        os.environ.pop("XDG_CONFIG_HOME", None)
+        os.environ.pop("XDG_DATA_HOME", None)
+
+    def test_newest_first_with_the_outcome(self):
+        t = self.web.takes()
+        self.assertEqual([x["ts"][:10] for x in t["takes"]], ["2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"])
+        self.assertEqual([x["outcome"] for x in t["takes"]], ["typed", "dropped", "clipboard", "pasted"])
+        self.assertEqual((t["total"], t["matched"]), (4, 4))
+
+    def test_a_search_finds_the_heard_words_too(self):
+        t = self.web.takes(q="ROOM")
+        self.assertEqual([x["dropped"] for x in t["takes"]], ["junk -5.9"])
+        t = self.web.takes(q="words missed")  # every word, in any order
+        self.assertEqual([x["text"] for x in t["takes"]], ["the words that missed"])
+        self.assertEqual(self.web.takes(q="nothing like this")["matched"], 0)
+
+    def test_the_filters(self):
+        self.assertEqual([x["outcome"] for x in self.web.takes(kind="dropped")["takes"]], ["dropped"])
+        self.assertEqual([x["outcome"] for x in self.web.takes(kind="clipboard")["takes"]], ["clipboard"])
+
+    def test_pages(self):
+        first = self.web.takes(limit=3)
+        rest = self.web.takes(offset=3, limit=3)
+        self.assertEqual(len(first["takes"]), 3)
+        self.assertEqual([x["text"] for x in rest["takes"]], ["deploy the gateway"])
+        ids = [x["id"] for x in first["takes"] + rest["takes"]]
+        self.assertEqual(len(set(ids)), 4)
+
+    def test_a_dropped_take_is_not_a_dictation_in_the_numbers(self):
+        s = self.web.summary()
+        self.assertEqual(s["total_count"], 3)
+        self.assertEqual(s["total_dropped"], 1)
+
+
+class Guard(unittest.TestCase):
+    """The page serves every take it keeps: another site in the browser must not read or change it."""
+
+    def setUp(self):
+        self.tmp = tmpdir()
+        os.environ["XDG_DATA_HOME"] = str(self.tmp / "data")
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        self.port = sock.getsockname()[1]
+        sock.close()
+        os.environ["VOICE_FLOW_WEB_PORT"] = str(self.port)
+        self.web = load_web(str(self.tmp / "config"))
+        self.server = self.web.ThreadingHTTPServer(("127.0.0.1", self.port), self.web.H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "VOICE_FLOW_WEB_PORT"):
+            os.environ.pop(k, None)
+
+    def ask(self, method: str, path: str, headers: dict, body: bytes | None = None) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest(method, path, skip_host=True)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        if body is not None:
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        code = conn.getresponse().status
+        conn.close()
+        return code
+
+    def test_the_page_answers_its_own_host(self):
+        self.assertEqual(self.ask("GET", "/api/takes", {"Host": f"127.0.0.1:{self.port}"}), 200)
+        self.assertEqual(self.ask("GET", "/api/takes?q=x&kind=dropped", {"Host": f"localhost:{self.port}"}), 200)
+
+    def test_another_host_name_is_refused(self):
+        # DNS rebinding: a site's own name that resolves to 127.0.0.1 reaches the port.
+        self.assertEqual(self.ask("GET", "/api/takes", {"Host": f"evil.example:{self.port}"}), 403)
+
+    def test_a_post_from_another_site_is_refused(self):
+        body = b'{"VOICE_FLOW_LOG_TEXT":"0"}'
+        host = {"Host": f"127.0.0.1:{self.port}"}
+        self.assertEqual(self.ask("POST", "/api/config", {**host, "Content-Type": "text/plain"}, body), 403)
+        self.assertEqual(self.ask("POST", "/api/config", {**host, "Content-Type": "application/json",
+                                                          "Origin": "https://evil.example"}, body), 403)
+        self.assertEqual(self.ask("POST", "/api/config", {**host, "Content-Type": "application/json",
+                                                          "Origin": f"http://127.0.0.1:{self.port}"}, body), 200)
 
 
 if __name__ == "__main__":
