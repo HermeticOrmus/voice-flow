@@ -114,20 +114,6 @@ import uuid
 import wave
 from collections import deque
 
-import gi
-gi.require_version("Gtk", "4.0")
-gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gtk, Gdk, GLib, Gtk4LayerShell as LayerShell  # noqa: E402
-
-RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-STATE_FILE = os.path.join(RUNTIME, "ormus-voice", "pill.state")
-
-# Live partials: while listening, the pill re-transcribes its own mic
-# tap every ~1.2s against the same whisper servers as the final transcript
-# (VOICE_PASTE_REMOTE_HOSTS). Feedback only — the injected text still comes
-# from the stop-time pass.
-PARTIALS_ON = os.environ.get("VOICE_FLOW_PARTIALS", "1") != "0"
-
 
 def _conf_value(key):
     """KEY="value" from voice-flow.conf, "" when absent."""
@@ -143,6 +129,50 @@ def _conf_value(key):
     return ""
 
 
+UPLOAD = os.environ.get("VOICE_PASTE_UPLOAD") or _conf_value("VOICE_PASTE_UPLOAD") or "wav"
+
+
+def _encode(pcm):
+    """(file name, type, bytes) of 16 kHz mono PCM: WAV, or Opus where the take goes up as Opus.
+
+    A tick sends 6 s of audio: 192 KB of WAV, about 24 KB of Opus. A failed encode sends the WAV.
+    """
+    if UPLOAD == "opus":
+        try:
+            r = subprocess.run(
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1",
+                 "-i", "pipe:0", "-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-f", "ogg", "pipe:1"],
+                input=pcm, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+            if r.returncode == 0 and r.stdout:
+                return "p.ogg", "audio/ogg", r.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(pcm)
+    return "p.wav", "audio/wav", buf.getvalue()
+
+
+if "--encode" in sys.argv:  # PCM on stdin, the upload on stdout (tests/test_pill_upload.py)
+    sys.stdout.buffer.write(_encode(sys.stdin.buffer.read())[2])
+    sys.exit(0)
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gtk, Gdk, GLib, Gtk4LayerShell as LayerShell  # noqa: E402
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+STATE_FILE = os.path.join(RUNTIME, "ormus-voice", "pill.state")
+
+# Live partials: while listening, the pill re-transcribes its own mic
+# tap every ~1.2s against the same whisper servers as the final transcript
+# (VOICE_PASTE_REMOTE_HOSTS). Feedback only — the injected text still comes
+# from the stop-time pass.
+PARTIALS_ON = os.environ.get("VOICE_FLOW_PARTIALS", "1") != "0"
 PARTIAL_HOSTS = (os.environ.get("VOICE_FLOW_PARTIAL_HOSTS") or os.environ.get("VOICE_PASTE_REMOTE_HOSTS")
                  or _conf_value("VOICE_PASTE_REMOTE_HOSTS") or "127.0.0.1:8093").split()
 PARTIAL_WINDOW_S = 6       # sliding window of audio re-sent each tick; the pill
@@ -301,20 +331,15 @@ class Pill(Gtk.Application):
             self._partial_busy = False
 
     def _transcribe(self, pcm):
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(16000)
-            w.writeframes(pcm)
+        name, kind, audio = _encode(pcm)
         boundary = uuid.uuid4().hex
         body = b""
-        for name, value in (("response_format", b"text"),):
+        for field, value in (("response_format", b"text"),):
             body += ("--%s\r\nContent-Disposition: form-data; "
-                     "name=\"%s\"\r\n\r\n" % (boundary, name)).encode() + value + b"\r\n"
+                     "name=\"%s\"\r\n\r\n" % (boundary, field)).encode() + value + b"\r\n"
         body += ("--%s\r\nContent-Disposition: form-data; name=\"file\"; "
-                 "filename=\"p.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
-                 % boundary).encode() + buf.getvalue() + b"\r\n"
+                 "filename=\"%s\"\r\nContent-Type: %s\r\n\r\n"
+                 % (boundary, name, kind)).encode() + audio + b"\r\n"
         body += ("--%s--\r\n" % boundary).encode()
         req = urllib.request.Request(
             "http://%s/inference" % self._partial_host, data=body,
