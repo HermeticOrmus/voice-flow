@@ -157,7 +157,9 @@ def _encode(pcm):
 
 
 if "--encode" in sys.argv:  # PCM on stdin, the upload on stdout (tests/test_pill_upload.py)
-    sys.stdout.buffer.write(_encode(sys.stdin.buffer.read())[2])
+    _name, _kind, _audio = _encode(sys.stdin.buffer.read())
+    sys.stderr.write("%s %s" % (_name, _kind))
+    sys.stdout.buffer.write(_audio)
     sys.exit(0)
 
 import gi

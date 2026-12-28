@@ -27,6 +27,7 @@ class PillUpload(unittest.TestCase):
         (self.tmp / "ormus-voice" / "voice-flow.conf").write_text(conf)
         r = subprocess.run([str(PILL), "--encode"], input=SECOND * 6, env={**self.env, **env}, capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.sent_as = r.stderr.decode()
         return r.stdout
 
     def test_wav_is_the_default(self):
@@ -36,6 +37,7 @@ class PillUpload(unittest.TestCase):
     def test_opus_in_the_conf_makes_the_live_words_small(self):
         wav, opus = self.audio(), self.audio("VOICE_PASTE_UPLOAD=opus\n")
         self.assertEqual(opus[:4], b"OggS")
+        self.assertEqual(self.sent_as, "p.ogg audio/ogg")
         self.assertLess(len(opus) * 4, len(wav))
 
     def test_without_ffmpeg_the_wav_goes_up(self):
