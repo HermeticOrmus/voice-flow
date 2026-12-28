@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A silent end no longer deletes a take. Whisper invents words after the speech stops, and the junk gate gave the whole take one score, so a long dictation could be dropped, or pasted with the invented tail. The gate now judges each segment: the spoken segments are pasted, the invented ones are cut, and everything whisper heard stays in the take list. A take with no clear speech is still junk.
+- A silent end no longer deletes a take. Whisper invents words after the speech stops, and the junk gate gave the whole take one score, so a long dictation could be dropped, or pasted with the invented tail. The gate now judges each segment: the spoken segments are pasted, the invented ones are cut with a notice, and with `VOICE_FLOW_LOG_TEXT=1` the take list shows everything whisper heard. Noise with one stock phrase is still junk.
 - Every take leaves a line in `history.jsonl`, the dropped ones too (`"method":"dropped"` and its `"dropped"` reason; from the phone, `"method":"api"` with `"dropped"`, also for `no_engine` and `bad_audio`). With `VOICE_FLOW_LOG_TEXT=1` a line keeps `"raw"`, what whisper heard, when it differs from the text: the words before the rewrite, or the words a gate dropped. `whisper-paste` leaves them in `$XDG_RUNTIME_DIR/ormus-voice/last-raw` (mode 600).
 - A failed take never shows the previous take's words: `voice-flow` and `vf` clear `last-raw` and `last-drop` before the engine runs. A new `history.jsonl` is created mode 600.
 - A failed injection keeps the words on the clipboard: a failed type (a dead `ydotoold`), a failed `wl-copy` or an unknown `VOICE_FLOW_METHOD` diverts, and a failed paste chord no longer restores the old clipboard over the words. Before, the take ended with the words nowhere and no history line.

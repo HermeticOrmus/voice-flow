@@ -302,8 +302,27 @@ class JunkGate(unittest.TestCase):
         raw = (self.tmp / "run" / "ormus-voice" / "last-raw").read_text()
         self.assertIn("westernizable", raw)
 
-    def test_a_take_whose_best_part_is_not_clear_speech_is_still_junk(self):
-        self.assertEqual(self.stop(silent_tail(-4.4, spoken_score=-1.3)).stdout, "")
+    def test_a_silent_end_does_not_delete_quiet_speech(self):
+        """Each spoken segment passes the gate alone (-1.3), so the tail must not decide for it."""
+        self.assertEqual(self.stop(silent_tail(-4.4, spoken_score=-1.3)).stdout.strip(), SPOKEN)
+
+    def test_a_stock_phrase_in_noise_is_still_junk(self):
+        """Noise often gives one confident phrase; a few words do not make a take of it."""
+        for phrase in (" Bye bye.", " Gracias.", " Thanks for watching!"):
+            r = self.stop(json.dumps({"text": INVENTED + phrase, "segments": [
+                {"text": INVENTED, "avg_logprob": -5.9}, {"text": phrase, "avg_logprob": -0.6}]}))
+            self.assertEqual(r.stdout, "", phrase)
+            self.tearDown()
+            self.setUp()
+
+    def test_a_segment_without_a_score_turns_the_cut_off(self):
+        self.assertEqual(self.stop(json.dumps({"text": SPOKEN, "segments": [
+            {"text": " Great first step.", "avg_logprob": -4.0},
+            {"text": " However, we need to do this in Spanish."}]})).stdout.strip(), SPOKEN)
+
+    def test_a_space_after_the_limit_changes_nothing(self):
+        self.env["VOICE_PASTE_MIN_LOGPROB"] = "-1.5 "
+        self.assertEqual(self.stop(silent_tail(-4.4)).stdout.strip(), SPOKEN)
 
     def test_a_server_without_segments_is_not_gated(self):
         self.assertEqual(self.stop(NO_SEGMENTS).stdout.strip(), "plain server answer")

@@ -619,6 +619,11 @@ fn transcribe(cfg: &Cfg, wav: &Path) -> Option<String> {
     // whisper's log-prob on them is far below speech. Only when the server gave segments.
     // A take with clear speech keeps its spoken segments; last-raw holds all that was heard.
     if let Some(words) = spoken {
+        cfg.notifier.note(
+            2500,
+            "Unclear words cut",
+            "whisper was not sure of a part of this take",
+        );
         trimmed = words;
     } else if filters::is_junk(logprob, cfg.min_logprob) {
         let p = logprob.unwrap_or_default();
