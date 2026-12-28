@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import unittest
@@ -247,6 +248,16 @@ JUNK = ('{"text":"Vasime glaha, haiu, ro只是信 Мария gault, více, 보�
         '{"text":" Thank you.","avg_logprob":-0.66}]}')
 SPANISH = '{"text":"¿Qué es esto? ¿Qué ocurre?","segments":[{"text":"¿Qué es esto? ¿Qué ocurre?","avg_logprob":-0.98}]}'
 NO_SEGMENTS = '{"text":"plain server answer"}'
+# A take that ends in silence: whisper invents words after the speech, at a score near -4.
+SPOKEN = "Great first step. However, we need to do this in Spanish."
+INVENTED = " Epa mistizi the аст concentration, long way of the surfaces from the westernizable."
+
+
+def silent_tail(tail_score: float, spoken_score: float = -0.06) -> str:
+    return json.dumps({"text": SPOKEN + INVENTED, "segments": [
+        {"text": " Great first step.", "avg_logprob": spoken_score},
+        {"text": " However, we need to do this in Spanish.", "avg_logprob": spoken_score},
+        {"text": INVENTED, "avg_logprob": tail_score}]})
 
 
 class JunkGate(unittest.TestCase):
@@ -277,6 +288,22 @@ class JunkGate(unittest.TestCase):
 
     def test_spanish_speech_passes(self):
         self.assertEqual(self.stop(SPANISH).stdout.strip(), "¿Qué es esto? ¿Qué ocurre?")
+
+    def test_a_silent_end_does_not_take_the_spoken_words_with_it(self):
+        """The whole take scores below the gate (-2.6), its spoken segments score -0.06."""
+        self.assertEqual(self.stop(silent_tail(-4.4)).stdout.strip(), SPOKEN)
+
+    def test_invented_words_go_also_when_the_whole_take_passes(self):
+        """The whole take scores above the gate, so the invented tail used to be pasted."""
+        self.assertEqual(self.stop(silent_tail(-1.7)).stdout.strip(), SPOKEN)
+
+    def test_the_cut_words_stay_in_last_raw(self):
+        self.stop(silent_tail(-4.4))
+        raw = (self.tmp / "run" / "ormus-voice" / "last-raw").read_text()
+        self.assertIn("westernizable", raw)
+
+    def test_a_take_whose_best_part_is_not_clear_speech_is_still_junk(self):
+        self.assertEqual(self.stop(silent_tail(-4.4, spoken_score=-1.3)).stdout, "")
 
     def test_a_server_without_segments_is_not_gated(self):
         self.assertEqual(self.stop(NO_SEGMENTS).stdout.strip(), "plain server answer")
