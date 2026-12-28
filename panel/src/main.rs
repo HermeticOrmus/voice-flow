@@ -496,12 +496,16 @@ fn copy_button(label: &Label, text: &str, view: &View) -> Button {
     // GtkLabel has no signal for its selection: look after each mouse button or key release.
     let watch = gtk4::EventControllerLegacy::new();
     watch.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    let (label_, button_, picked) = (label.clone(), button.clone(), view.picked.clone());
+    // Weak: the button holds the label and the label holds this controller, so a strong
+    // reference here would keep every drawn row alive.
+    let (label_, button_, picked) = (label.downgrade(), button.downgrade(), view.picked.clone());
     watch.connect_event(move |_, event| {
         use gtk4::gdk::EventType::{ButtonRelease, KeyRelease};
         if matches!(event.event_type(), ButtonRelease | KeyRelease) {
-            let (label, button, picked) = (label_.clone(), button_.clone(), picked.clone());
-            glib::idle_add_local_once(move || mark_selection(&label, &button, &picked));
+            if let (Some(label), Some(button)) = (label_.upgrade(), button_.upgrade()) {
+                let picked = picked.clone();
+                glib::idle_add_local_once(move || mark_selection(&label, &button, &picked));
+            }
         }
         glib::Propagation::Proceed
     });

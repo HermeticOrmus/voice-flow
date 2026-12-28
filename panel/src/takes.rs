@@ -46,7 +46,8 @@ pub fn plain_reason(dropped: &str) -> String {
 }
 
 /// The sentences of a take, for a copy of one of them. A sentence ends at . ! ? or … before a
-/// space, unless a small letter follows ("e.g. this"), and at a line break.
+/// space, unless a small letter follows ("e.g. this") or a title comes before ("Dr. Vega"), and
+/// at a line break.
 pub fn sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -56,7 +57,12 @@ pub fn sentences(text: &str) -> Vec<&str> {
         let stop = match c {
             '\n' => true,
             '.' | '!' | '?' | '…' => {
+                let word = text[start..i].rsplit(char::is_whitespace).next();
                 chars.peek().is_some_and(|(_, n)| n.is_whitespace())
+                    && !matches!(
+                        word,
+                        Some("Dr" | "Dra" | "Mr" | "Mrs" | "Ms" | "Sr" | "Sra")
+                    )
                     && !text[end..]
                         .trim_start()
                         .starts_with(|n: char| n.is_lowercase())
@@ -150,6 +156,7 @@ not json
             "Open main.rs now",
             "Use a tool, e.g. this one",
             "Version 1.2 is out",
+            "Ask Dr. Vega today",
             "¿Qué es esto?",
         ] {
             assert_eq!(sentences(whole), [whole]);
