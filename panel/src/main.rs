@@ -2,6 +2,7 @@ mod status;
 mod store;
 mod takes;
 mod theme;
+mod wrap;
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -69,7 +70,7 @@ fn build(app: &Application) {
     root.append(&note);
     root.append(&numbers_row(&state));
 
-    let express_row = Box::new(Orientation::Horizontal, 8);
+    let express_row = wrap::row(8);
     let express_label = Label::new(Some("EXPRESS"));
     express_label.add_css_class("section");
     let prompt = ToggleButton::with_label("Prompt");
@@ -133,12 +134,14 @@ fn takes_page() -> Box {
     let page = Box::new(Orientation::Vertical, 8);
     page.set_margin_top(10);
 
-    let bar = Box::new(Orientation::Horizontal, 8);
+    let bar = wrap::row(8);
     let search = SearchEntry::new();
     search.set_placeholder_text(Some("Search what you said"));
     search.set_hexpand(true);
     bar.append(&search);
     let kind = Rc::new(Cell::new("all"));
+    let kinds = Box::new(Orientation::Horizontal, 8);
+    bar.append(&kinds);
     let mut group: Option<ToggleButton> = None;
     let mut kind_buttons = Vec::new();
     for (caption, value) in [
@@ -154,7 +157,7 @@ fn takes_page() -> Box {
             button.set_active(true);
             group = Some(button.clone());
         }
-        bar.append(&button);
+        kinds.append(&button);
         kind_buttons.push((button, value));
     }
     let count = Label::new(None);
@@ -641,7 +644,7 @@ fn row_label(row: &ListBoxRow) -> Option<String> {
 /// every 400 ms, the counts every 2 s, the host probe every 10 s off the
 /// main thread (a dead host costs 300 ms).
 fn numbers_row(state: &Label) -> Box {
-    let row = Box::new(Orientation::Horizontal, 28);
+    let row = wrap::row(20);
     let (dictations, dictations_v) = number("dictations today");
     let (words, words_v) = number("words today");
     let (speed, speed_v) = number("avg transcribe");
@@ -739,11 +742,13 @@ fn number(caption: &str) -> (Box, Label) {
 /// Each control writes its one key in place; nothing restarts.
 fn controls_row() -> Box {
     let conf = store::load_conf(&store::conf_path());
-    let row = Box::new(Orientation::Horizontal, 8);
-
+    let row = wrap::row(12);
+    let methods = Box::new(Orientation::Horizontal, 8);
     let method_label = Label::new(Some("INJECT"));
     method_label.add_css_class("section");
-    row.append(&method_label);
+    methods.append(&method_label);
+    row.append(&methods);
+
     let current = conf
         .get("VOICE_FLOW_METHOD")
         .map(String::as_str)
@@ -761,7 +766,7 @@ fn controls_row() -> Box {
                 let _ = store::save_key(&store::conf_path(), "VOICE_FLOW_METHOD", value);
             }
         });
-        row.append(&button);
+        methods.append(&button);
         if group.is_none() {
             group = Some(button);
         }
@@ -789,7 +794,6 @@ fn controls_row() -> Box {
         let caption = Label::new(Some(caption));
         caption.add_css_class("muted");
         let pair = Box::new(Orientation::Horizontal, 6);
-        pair.set_margin_start(10);
         pair.append(&switch);
         pair.append(&caption);
         row.append(&pair);
@@ -800,7 +804,7 @@ fn controls_row() -> Box {
 /// Dictate and Agent run voice-flow as the key bind does; Web page opens
 /// the take list and the numbers in the browser; App profiles opens the terminal list in the editor.
 fn actions_row() -> Box {
-    let row = Box::new(Orientation::Horizontal, 8);
+    let row = wrap::row(8);
     for (caption, command) in [
         ("Dictate · Super+H", vec!["voice-flow"]),
         ("Agent", vec!["voice-flow", "agent"]),
