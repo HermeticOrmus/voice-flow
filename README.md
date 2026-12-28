@@ -94,7 +94,7 @@ voice-flow tries `127.0.0.1:8093` first and falls back to `whisper-cli` when not
 |---|---|---|
 | `VOICE_PASTE_REMOTE_HOSTS` | `127.0.0.1:8093` | whisper servers, in order, first that answers wins |
 | `VOICE_HOST_NAMES` | none | names to show for them: `"192.0.2.7:8093=GPU box;127.0.0.1:8093=laptop"` |
-| `VOICE_PASTE_UPLOAD` | `wav` | `opus` sends the take as Opus 32 kbit/s (about a tenth of the WAV) for a slow uplink; the server must decode it |
+| `VOICE_PASTE_UPLOAD` | `wav` | `opus` sends the take and the live words as Opus 32 kbit/s (about a tenth of the WAV) for a slow uplink; the server must decode it |
 | `OLLAMA_HOSTS` | `http://127.0.0.1:11434` | Ollama servers for the cleanup, agent mode and voice-ideas |
 | `VOICE_PASTE_MODEL` | `medium.en` | the model `whisper-cli` uses when no server answers |
 | `VOICE_FLOW_METHOD` | `auto` | `auto`, `type` or `paste` |
