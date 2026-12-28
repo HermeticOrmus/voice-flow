@@ -10,6 +10,30 @@ use serde_json::Value;
 pub struct Answer {
     pub text: String,
     pub logprob: Option<f64>,
+    segments: Vec<(String, f64)>,
+}
+
+/// Clear speech scores above this (measured: speech -0.06 to -1.0, invented words near -4).
+const CLEAR_SPEECH: f64 = -1.0;
+
+impl Answer {
+    /// The spoken part of a take that also holds segments below the junk gate. Whisper invents
+    /// words in a silent end, and one score for the whole take lets that tail delete the speech
+    /// (or lets the tail through). None: no segment is below the gate, or the rest is not clear
+    /// speech; the gate then judges the take as a whole.
+    pub fn spoken(&self, min_logprob: f64) -> Option<String> {
+        let kept: Vec<&(String, f64)> = self
+            .segments
+            .iter()
+            .filter(|(_, p)| *p >= min_logprob)
+            .collect();
+        if kept.len() == self.segments.len() {
+            return None;
+        }
+        let score = weighted(kept.iter().map(|(t, p)| (t.as_str(), *p)))?;
+        let text = sed_trim(&kept.iter().map(|(t, _)| t.as_str()).collect::<String>());
+        (score >= CLEAR_SPEECH && !hallucination(&text)).then_some(text)
+    }
 }
 
 /// JSON with a `text` field is read as JSON; anything else (a text-only server) is the text itself.
@@ -19,6 +43,7 @@ pub fn parse_answer(raw: &str) -> Answer {
         return Answer {
             text: sed_trim(raw),
             logprob: None,
+            segments: Vec::new(),
         };
     };
     let text = match obj.get("text") {
@@ -26,30 +51,33 @@ pub fn parse_answer(raw: &str) -> Answer {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     };
+    let segments = segments(&obj).unwrap_or_default();
     Answer {
         text: sed_trim(&text),
-        logprob: weighted_logprob(&obj),
+        logprob: weighted(segments.iter().map(|(t, p)| (t.as_str(), *p))),
+        segments,
     }
 }
 
-/// sum(len * avg_logprob) / sum(len) over `segments`; no segments, or only empty ones, is none.
-fn weighted_logprob(obj: &serde_json::Map<String, Value>) -> Option<f64> {
-    let segments = obj.get("segments")?.as_array()?;
-    let (mut n, mut sum) = (0.0_f64, 0.0_f64);
-    for s in segments {
-        let len = match s.get("text") {
-            Some(Value::String(t)) => t.chars().count() as f64,
-            _ => 0.0,
-        };
-        let p = s.get("avg_logprob")?.as_f64()?;
-        n += len;
-        sum += len * p;
-    }
-    if n == 0.0 {
-        None
-    } else {
-        Some(sum / n)
-    }
+/// The text and `avg_logprob` of each segment; none when a segment has no score.
+fn segments(obj: &serde_json::Map<String, Value>) -> Option<Vec<(String, f64)>> {
+    obj.get("segments")?
+        .as_array()?
+        .iter()
+        .map(|s| {
+            let text = s.get("text").and_then(Value::as_str).unwrap_or_default();
+            Some((text.to_string(), s.get("avg_logprob")?.as_f64()?))
+        })
+        .collect()
+}
+
+/// sum(len * avg_logprob) / sum(len); no segments, or only empty ones, is none.
+fn weighted<'a>(segments: impl Iterator<Item = (&'a str, f64)>) -> Option<f64> {
+    let (n, sum) = segments.fold((0.0_f64, 0.0_f64), |(n, sum), (text, p)| {
+        let len = text.chars().count() as f64;
+        (n + len, sum + len * p)
+    });
+    (n != 0.0).then(|| sum / n)
 }
 
 /// The junk gate: room noise and game audio come back as fluent-looking text, but whisper's
@@ -186,7 +214,8 @@ mod tests {
             parse_answer("  Hello there.  \n"),
             Answer {
                 text: "Hello there.".into(),
-                logprob: None
+                logprob: None,
+                segments: Vec::new(),
             }
         );
         assert_eq!(

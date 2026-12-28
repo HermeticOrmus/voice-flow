@@ -507,6 +507,7 @@ fn transcribe(cfg: &Cfg, wav: &Path) -> Option<String> {
 
     let mut trimmed = String::new();
     let mut logprob = None;
+    let mut spoken = None;
     let mut served = false;
     if cfg.remote == "on" {
         for host in cfg.remote_hosts.split_whitespace() {
@@ -537,6 +538,7 @@ fn transcribe(cfg: &Cfg, wav: &Path) -> Option<String> {
             let reply = http::curl(&args);
             if reply.ok() {
                 let answer = filters::parse_answer(strip_trailing_newlines(&reply.stdout));
+                spoken = answer.spoken(cfg.min_logprob);
                 trimmed = answer.text;
                 logprob = answer.logprob;
                 served = true;
@@ -615,7 +617,10 @@ fn transcribe(cfg: &Cfg, wav: &Path) -> Option<String> {
 
     // Junk gate: room noise and game audio come back as fluent-looking text in any language, but
     // whisper's log-prob on them is far below speech. Only when the server gave segments.
-    if filters::is_junk(logprob, cfg.min_logprob) {
+    // A take with clear speech keeps its spoken segments; last-raw holds all that was heard.
+    if let Some(words) = spoken {
+        trimmed = words;
+    } else if filters::is_junk(logprob, cfg.min_logprob) {
         let p = logprob.unwrap_or_default();
         cfg.notifier.note(
             2500,

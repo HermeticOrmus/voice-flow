@@ -186,6 +186,20 @@ fi
 # Takes a finished WAV path. Runs silence gate, whisper, hallucination
 # filter, optional rewrite, then prints to stdout for the terminal to
 # bracketed-paste. Always clears notify state before exit.
+bare() { printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '.,!?'; }
+
+# What whisper answers to silence.
+silence_phrase() {
+    case "$(bare "$1")" in
+        "" | "you" | "thank you" | "thanks for watching" | "bye" | "okay" | \
+        "thank you for watching" | "music" | "the" | "subscribe") return 0 ;;
+    esac
+    return 1
+}
+
+# One word four times in a row or more.
+repeats() { bare "$1" | grep -qE '\b(\w+)\b([[:space:],-]+\1\b){3,}'; }
+
 transcribe_and_paste() {
     local wav="$1"
     rm -f "$DROP_FILE" "$RAW_FILE"
@@ -233,7 +247,7 @@ transcribe_and_paste() {
     # A voice-flow-api take must not touch Super+H's files: no backend.state, no last-paste.txt.
     local last_paste="${XDG_DATA_HOME:-$HOME/.local/share}/ormus-voice/last-paste.txt"
     if [ -n "${VOICE_PASTE_REPORT_DIR:-}" ]; then backend_state=/dev/null; last_paste=/dev/null; fi
-    local trimmed="" host remote_served=0 logprob="" t_start
+    local trimmed="" host remote_served=0 logprob="" spoken="" t_start
     t_start=$(now_ms)
     # The wait grows with the take: the floor plus a tenth of the audio's
     # seconds (large-v3-turbo on a desktop GPU did a 120 s take in 4 s).
@@ -278,6 +292,19 @@ transcribe_and_paste() {
                         [.segments[]? | {l: (.text | length), p: .avg_logprob}]
                         | (map(.l) | add) as $n
                         | if $n == null or $n == 0 then "" else ((map(.l * .p) | add) / $n | tostring) end' 2>/dev/null || true)
+                    # The spoken part of a take that also holds segments below the gate: whisper
+                    # invents words in a silent end. Empty when nothing is below the gate, or when
+                    # the rest is not clear speech (-1.0; measured speech -0.06 to -1.0).
+                    spoken=$(printf '%s' "$raw" | jq -r --arg min "$MIN_LOGPROB" '
+                        ($min | tonumber) as $min
+                        | [.segments[]? | {t: .text, l: (.text | length), p: .avg_logprob}] as $all
+                        | ($all | map(select(.p >= $min))) as $kept
+                        | ($kept | map(.l) | add) as $n
+                        | if ($kept | length) == ($all | length) or $n == null or $n == 0 then ""
+                          elif (($kept | map(.l * .p) | add) / $n) < -1 then ""
+                          else ($kept | map(.t) | join("")) end' 2>/dev/null \
+                        | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+                    if silence_phrase "$spoken" || repeats "$spoken"; then spoken=""; fi
                 else
                     text="$raw"
                 fi
@@ -335,7 +362,10 @@ transcribe_and_paste() {
     # in any language, but whisper's log-prob on them is far below speech
     # (measured: junk -5.9, speech -0.3 to -1.0). Text alone is not a stable
     # signal; the number is. Only when the server gave segments.
-    if [ -n "$logprob" ] && awk -v p="$logprob" -v m="$MIN_LOGPROB" 'BEGIN{exit !(p < m)}'; then
+    # A take with clear speech keeps its spoken segments; last-raw holds all that was heard.
+    if [ -n "$spoken" ]; then
+        trimmed="$spoken"
+    elif [ -n "$logprob" ] && awk -v p="$logprob" -v m="$MIN_LOGPROB" 'BEGIN{exit !(p < m)}'; then
         note 2500 "🤫 Junk transcript" "(log-prob $logprob — not pasted)"
         drop "junk $logprob"
         clear_notify_state
@@ -343,18 +373,13 @@ transcribe_and_paste() {
     fi
 
     # Hallucination filter.
-    local lower
-    lower=$(echo "$trimmed" | tr '[:upper:]' '[:lower:]' | tr -d '.,!?')
-    case "$lower" in
-        "" | "you" | "thank you" | "thanks for watching" | "bye" | "okay" | \
-        "thank you for watching" | "music" | "the" | "subscribe")
-            note 2500 "🤫 Hallucinated silence" "(\"$trimmed\" — not pasted)"
-            drop hallucination
-            clear_notify_state
-            return 0
-            ;;
-    esac
-    if echo "$lower" | grep -qE '\b(\w+)\b([[:space:],-]+\1\b){3,}'; then
+    if silence_phrase "$trimmed"; then
+        note 2500 "🤫 Hallucinated silence" "(\"$trimmed\" — not pasted)"
+        drop hallucination
+        clear_notify_state
+        return 0
+    fi
+    if repeats "$trimmed"; then
         note 2500 "🤫 Hallucinated repetition" "(not pasted: \"${trimmed:0:60}…\")"
         drop hallucination
         clear_notify_state
