@@ -110,6 +110,9 @@ pub fn css(t: &Theme) -> String {
          .state {{ color: {muted}; font-size: 13px; }}
          .heard {{ color: {muted}; font-style: italic; }}
          list.takes row {{ border-bottom: 1px solid alpha({ink}, 0.08); padding: 6px 8px; }}
+         .small button {{ min-height: 0; padding: 3px 10px; font-size: 13px; }}
+         button.sentence {{ padding: 6px 10px; font-weight: normal; border-color: alpha({ink}, 0.08); }}
+         button.sentence.copied {{ border-color: alpha({ink}, 0.6); background: alpha({ink}, 0.12); }}
          notebook {{ border: none; }}
          notebook > header, notebook > stack {{ background: {ground}; }}
          notebook > header {{ border-bottom: 1px solid alpha({ink}, 0.10); }}

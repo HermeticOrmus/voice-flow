@@ -128,7 +128,7 @@ VOICE_HOST_NAMES="192.0.2.7:8093=GPU box"
 | `whisper-paste` | The engine: record, silence gate, mic tuning, whisper (server first, then `whisper-cli`), hallucination filter, optional cleanup. |
 | `vibecoding-record` | Mic tuning: high-pass, noise reduction, compression. Skipped when absent. |
 | `voice-flow-pill` | The on-screen pill (GTK4 layer shell). |
-| `voice-flow-panel` | The control window: state, today's numbers, Express, switches; a Takes tab (search, filters, Copy on each take) and a Dictionary tab. |
+| `voice-flow-panel` | The control window: state, today's numbers, Express, switches; a Takes tab (search, filters, Copy on each take, for all of it, the selected words or one sentence) and a Dictionary tab. |
 | `voice-flow-web` | A local page on `127.0.0.1:7385`: every take with search and Copy, then the numbers, training and settings. Stdlib only, no outside requests. |
 | `voice-train`, `voice-substitute` | Train whisper on your words; apply learned fixes. |
 | `voice-rewrite-ollama`, `voice-rewrite-claude`, `voice-agent-ollama` | The cleanup and agent backends. |

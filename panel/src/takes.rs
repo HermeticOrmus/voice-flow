@@ -34,6 +34,45 @@ impl Take {
     }
 }
 
+/// Why a take was dropped, in plain words. The engine writes "junk -1.9", "empty", "silent", ...
+pub fn plain_reason(dropped: &str) -> String {
+    match dropped.split_whitespace().next().unwrap_or("") {
+        "junk" => "it did not sound like clear speech".into(),
+        "empty" => "no words were heard".into(),
+        "silent" => "the microphone was silent".into(),
+        "hallucination" => "only a phrase that silence gives".into(),
+        _ => dropped.into(),
+    }
+}
+
+/// The sentences of a take, for a copy of one of them. A sentence ends at . ! ? or … before a
+/// space, unless a small letter follows ("e.g. this"), and at a line break.
+pub fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = i + c.len_utf8();
+        let stop = match c {
+            '\n' => true,
+            '.' | '!' | '?' | '…' => {
+                chars.peek().is_some_and(|(_, n)| n.is_whitespace())
+                    && !text[end..]
+                        .trim_start()
+                        .starts_with(|n: char| n.is_lowercase())
+            }
+            _ => false,
+        };
+        if stop {
+            out.push(text[start..end].trim());
+            start = end;
+        }
+    }
+    out.push(text[start..].trim());
+    out.retain(|s| !s.is_empty());
+    out
+}
+
 fn outcome(v: &Value) -> String {
     if v["dropped"].as_str().is_some_and(|d| !d.is_empty()) {
         return "dropped".into();
@@ -92,6 +131,38 @@ not json
 {"ts":"2026-12-03T11:00:00-05:00","words":0,"method":"dropped","diverted":0,"dropped":"junk -5.9","raw":"what the room said"}
 {"ts":"2026-12-04T12:00:00-05:00","words":2,"method":"api","diverted":false,"dropped":"","text":"from the phone"}
 "#;
+
+    #[test]
+    fn a_take_splits_into_its_sentences() {
+        assert_eq!(
+            sentences("Water the plants. Is it hot? Yes!  Then stop."),
+            ["Water the plants.", "Is it hot?", "Yes!", "Then stop."]
+        );
+        assert_eq!(
+            sentences("One line\n- two\n\n- three"),
+            ["One line", "- two", "- three"]
+        );
+    }
+
+    #[test]
+    fn a_dot_inside_a_sentence_does_not_split_it() {
+        for whole in [
+            "Open main.rs now",
+            "Use a tool, e.g. this one",
+            "Version 1.2 is out",
+            "¿Qué es esto?",
+        ] {
+            assert_eq!(sentences(whole), [whole]);
+        }
+        assert!(sentences("  ").is_empty());
+    }
+
+    #[test]
+    fn a_drop_reason_is_plain_and_an_unknown_one_stays() {
+        assert!(!plain_reason("junk -1.93").contains("-1.93"));
+        assert_ne!(plain_reason("silent"), "silent");
+        assert_eq!(plain_reason("tempfile"), "tempfile");
+    }
 
     #[test]
     fn newest_first_with_the_outcome() {

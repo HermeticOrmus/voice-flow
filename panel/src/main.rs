@@ -5,6 +5,7 @@ mod theme;
 mod wrap;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -179,7 +180,9 @@ fn takes_page() -> Box {
 
     let history = store::data_dir().join("history.jsonl");
     let last: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let view = View::default();
     let draw = {
+        let view = view.clone();
         let (list, search, count, kind, last, history) = (
             list.clone(),
             search.clone(),
@@ -217,10 +220,10 @@ fn takes_page() -> Box {
             let (today, yesterday) = (status::local_date(), status::yesterday());
             // With the text off, the takes carry counts only: the last text that landed comes first.
             if !all.iter().any(|t| !t.text.is_empty()) && !last_paste.is_empty() && want == "all" {
-                list.append(&paste_row(&last_paste));
+                list.append(&paste_row(&last_paste, &view));
             }
             for t in hits.iter().take(TAKES_SHOWN) {
-                list.append(&take_row(t, &today, &yesterday));
+                list.append(&take_row(t, &today, &yesterday, &view));
             }
             if hits.is_empty() {
                 let none = Label::new(Some(if all.is_empty() {
@@ -267,12 +270,15 @@ fn takes_page() -> Box {
     };
     let seen = Cell::new(stamp(&history));
     glib::timeout_add_local(Duration::from_millis(1500), move || {
-        // Never under a selection: the person may be copying by hand. The next tick tries again.
-        let selecting = list
-            .root()
-            .and_then(|root| root.focus())
-            .and_then(|w| w.downcast::<Label>().ok())
-            .is_some_and(|label| label.selection_bounds().is_some());
+        // Never under a selection in the active window: the person may be about to copy it. The
+        // next tick tries again.
+        let selecting = view.picked.borrow().as_ref().is_some_and(|(label, _)| {
+            let active = label
+                .root()
+                .and_downcast::<gtk4::Window>()
+                .is_some_and(|w| w.is_active());
+            active && label.is_mapped() && selected(label).is_some()
+        });
         if selecting {
             return ControlFlow::Continue;
         }
@@ -306,117 +312,228 @@ fn day_label(day: &str, today: &str, yesterday: &str) -> String {
     }
 }
 
-/// One take: when and how, the words (or why it was dropped and what was heard), Copy.
-fn take_row(t: &takes::Take, today: &str, yesterday: &str) -> ListBoxRow {
-    let line = Box::new(Orientation::Horizontal, 12);
-    line.set_margin_top(8);
-    line.set_margin_bottom(8);
-    line.set_margin_start(10);
-    line.set_margin_end(10);
-    let col = Box::new(Orientation::Vertical, 4);
-    col.set_hexpand(true);
+/// What a redraw keeps: the parts of a take that are open, and the words that are selected.
+#[derive(Clone, Default)]
+struct View {
+    open: Rc<RefCell<HashSet<String>>>,
+    picked: Rc<RefCell<Option<(Label, Button)>>>,
+}
+
+/// One take: when and how, its buttons, then the words (or why it was dropped and what was
+/// heard). Copy takes all of it, or the selected words; Sentences shows one button per sentence.
+fn take_row(t: &takes::Take, today: &str, yesterday: &str, view: &View) -> ListBoxRow {
+    let dropped = t.outcome == "dropped";
     let how = match t.outcome.as_str() {
         "clipboard" => "on the clipboard",
         other => other,
     };
-    let words = if t.outcome == "dropped" {
+    let words = if dropped {
         String::new()
     } else {
         format!(" · {} words", t.words)
     };
-    let meta = Label::new(Some(&format!(
-        "{} {} · {how}{words}",
-        day_label(t.day(), today, yesterday),
-        t.time()
-    )));
-    meta.add_css_class("muted");
-    meta.set_halign(Align::Start);
-    col.append(&meta);
-
-    let buttons = Box::new(Orientation::Vertical, 6);
-    buttons.set_valign(Align::Start);
-    if t.outcome == "dropped" {
-        let reason = Label::new(Some(&format!(
-            "Dropped: {}{}",
-            t.dropped,
-            if t.raw.is_empty() {
-                " · nothing was kept"
-            } else {
-                ""
-            }
-        )));
+    let when = day_label(t.day(), today, yesterday);
+    let (row, col, head) = row_frame(&format!("{when} {} · {how}{words}", t.time()));
+    if dropped {
+        let nothing = if t.raw.is_empty() {
+            " Nothing was kept."
+        } else {
+            ""
+        };
+        let why = takes::plain_reason(&t.dropped);
+        let reason = Label::new(Some(&format!("Not pasted: {why}.{nothing}")));
         reason.add_css_class("warn");
         reason.set_halign(Align::Start);
+        reason.set_wrap(true);
         col.append(&reason);
         if !t.raw.is_empty() {
-            let heard = take_label(&t.raw);
-            heard.add_css_class("heard");
-            col.append(&heard);
-            buttons.append(&copy_button("Copy what was heard", &t.raw));
+            words_block(&col, &head, &t.raw, &t.ts, view);
         }
     } else if !t.text.is_empty() {
-        col.append(&take_label(&t.text));
-        buttons.append(&copy_button("Copy", &t.text));
+        words_block(&col, &head, &t.text, &t.ts, view);
         if !t.raw.is_empty() {
-            let heard = Label::new(Some("Heard, before the clean-up:"));
-            heard.add_css_class("muted");
-            heard.set_halign(Align::Start);
-            col.append(&heard);
+            let heard = Box::new(Orientation::Vertical, 4);
+            let bar = Box::new(Orientation::Horizontal, 8);
+            let caption = Label::new(Some("Heard, before the clean-up"));
+            caption.add_css_class("muted");
+            caption.set_halign(Align::Start);
+            caption.set_hexpand(true);
+            bar.append(&caption);
+            heard.append(&bar);
             let raw = take_label(&t.raw);
             raw.add_css_class("heard");
-            col.append(&raw);
-            buttons.append(&copy_button("Copy heard", &t.raw));
+            bar.append(&copy_button(&raw, &t.raw, view));
+            heard.append(&raw);
+            let toggle = open_button("Heard", format!("{} heard", t.ts), &heard, view);
+            head.prepend(&toggle);
+            col.append(&heard);
         }
     } else {
         let none = Label::new(Some("Words not kept (counts only when this take ran)."));
         none.add_css_class("muted");
         none.set_halign(Align::Start);
+        none.set_wrap(true);
         col.append(&none);
     }
-    line.append(&col);
-    line.append(&buttons);
-    let row = ListBoxRow::new();
-    row.set_activatable(false);
-    row.set_child(Some(&line));
     row
 }
 
-fn paste_row(text: &str) -> ListBoxRow {
-    let line = Box::new(Orientation::Horizontal, 12);
-    line.set_margin_top(8);
-    line.set_margin_bottom(8);
-    line.set_margin_start(10);
-    line.set_margin_end(10);
-    let col = Box::new(Orientation::Vertical, 4);
-    col.set_hexpand(true);
-    let meta = Label::new(Some("The last text that landed"));
+/// A row with its caption on the left and room for buttons on the right: (row, column, buttons).
+fn row_frame(caption: &str) -> (ListBoxRow, Box, Box) {
+    let col = Box::new(Orientation::Vertical, 6);
+    col.set_margin_top(8);
+    col.set_margin_bottom(8);
+    col.set_margin_start(10);
+    col.set_margin_end(10);
+    let line = wrap::row(8);
+    let meta = Label::new(Some(caption));
     meta.add_css_class("muted");
-    meta.set_halign(Align::Start);
-    col.append(&meta);
-    col.append(&take_label(text));
-    line.append(&col);
-    let copy = copy_button("Copy", text);
-    copy.set_valign(Align::Start);
-    line.append(&copy);
+    meta.set_xalign(0.0);
+    meta.set_hexpand(true);
+    let buttons = Box::new(Orientation::Horizontal, 6);
+    buttons.add_css_class("small");
+    line.append(&meta);
+    line.append(&buttons);
+    col.append(&line);
     let row = ListBoxRow::new();
     row.set_activatable(false);
-    row.set_child(Some(&line));
-    row
+    row.set_child(Some(&col));
+    (row, col, buttons)
 }
 
-fn copy_button(caption: &'static str, text: &str) -> Button {
-    let button = Button::with_label(caption);
-    let text = text.to_string();
-    button.connect_clicked(move |b| copy(b, &text));
+/// The words, their Copy button, and Sentences when there is more than one.
+fn words_block(col: &Box, head: &Box, text: &str, key: &str, view: &View) {
+    let label = take_label(text);
+    let parts = takes::sentences(text);
+    if parts.len() > 1 {
+        let list = Box::new(Orientation::Vertical, 4);
+        for part in parts {
+            list.append(&sentence_button(part));
+        }
+        let toggle = open_button("Sentences", format!("{key} sentences"), &list, view);
+        label.set_visible(!toggle.is_active());
+        toggle.connect_toggled({
+            let label = label.clone();
+            move |b| label.set_visible(!b.is_active())
+        });
+        head.append(&toggle);
+        col.append(&list);
+    }
+    head.append(&copy_button(&label, text, view));
+    col.append(&label);
+}
+
+/// A button that shows and hides a part of a take; `View::open` remembers it over a redraw.
+fn open_button(caption: &str, key: String, part: &Box, view: &View) -> ToggleButton {
+    let button = ToggleButton::with_label(caption);
+    button.add_css_class("quiet");
+    button.set_active(view.open.borrow().contains(&key));
+    part.set_visible(button.is_active());
+    let (part, open) = (part.clone(), view.open.clone());
+    button.connect_toggled(move |b| {
+        part.set_visible(b.is_active());
+        if b.is_active() {
+            open.borrow_mut().insert(key.clone());
+        } else {
+            open.borrow_mut().remove(&key);
+        }
+    });
     button
 }
 
-/// wl-copy holds the selection after the panel closes (a GTK clipboard ends with its window on
-/// Wayland); GTK's own clipboard when wl-copy is not there. The button says it worked.
-fn copy(button: &Button, text: &str) {
-    if text.is_empty() {
-        return;
+/// One sentence: a click copies it, and the row lights up for a moment.
+fn sentence_button(text: &str) -> Button {
+    let label = Label::new(Some(text));
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    label.set_xalign(0.0);
+    let button = Button::new();
+    button.add_css_class("sentence");
+    button.set_tooltip_text(Some("Copy this sentence"));
+    button.set_child(Some(&label));
+    let text = text.to_string();
+    button.connect_clicked(move |b| {
+        to_clipboard(b, &text);
+        b.add_css_class("copied");
+        let b = b.clone();
+        glib::timeout_add_local_once(Duration::from_millis(900), move || {
+            b.remove_css_class("copied")
+        });
+    });
+    button
+}
+
+fn paste_row(text: &str, view: &View) -> ListBoxRow {
+    let (row, col, head) = row_frame("The last text that landed");
+    words_block(&col, &head, text, "last", view);
+    row
+}
+
+const COPY: &str = "Copy";
+const COPY_SELECTION: &str = "Copy selection";
+
+/// Copies the words selected in `label`, or all of `text`. The caption says which.
+fn copy_button(label: &Label, text: &str, view: &View) -> Button {
+    let button = Button::with_label(COPY);
+    let all = text.to_string();
+    button.connect_clicked({
+        let label = label.clone();
+        move |b| {
+            let part = selected(&label);
+            to_clipboard(b, part.as_ref().unwrap_or(&all));
+            b.set_label("Copied");
+            let (label, b) = (label.clone(), b.clone());
+            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                // A copied selection ends here, unless the person selected other words by now.
+                if part.is_some() && selected(&label) == part {
+                    label.select_region(0, 0);
+                }
+                let has = selected(&label).is_some();
+                b.set_label(if has { COPY_SELECTION } else { COPY });
+            });
+        }
+    });
+    // GtkLabel has no signal for its selection: look after each mouse button or key release.
+    let watch = gtk4::EventControllerLegacy::new();
+    watch.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let (label_, button_, picked) = (label.clone(), button.clone(), view.picked.clone());
+    watch.connect_event(move |_, event| {
+        use gtk4::gdk::EventType::{ButtonRelease, KeyRelease};
+        if matches!(event.event_type(), ButtonRelease | KeyRelease) {
+            let (label, button, picked) = (label_.clone(), button_.clone(), picked.clone());
+            glib::idle_add_local_once(move || mark_selection(&label, &button, &picked));
+        }
+        glib::Propagation::Proceed
+    });
+    label.add_controller(watch);
+    button
+}
+
+/// One selection at a time in the list: a new one clears the one before.
+fn mark_selection(label: &Label, button: &Button, picked: &RefCell<Option<(Label, Button)>>) {
+    let has = selected(label).is_some();
+    let before = picked.replace(has.then(|| (label.clone(), button.clone())));
+    if let Some((old_label, old_button)) = before.filter(|(l, _)| l != label) {
+        old_label.select_region(0, 0);
+        old_button.set_label(COPY);
     }
+    button.set_label(if has { COPY_SELECTION } else { COPY });
+}
+
+fn selected(label: &Label) -> Option<String> {
+    let (start, end) = label.selection_bounds()?;
+    let words: String = label
+        .text()
+        .chars()
+        .skip(start as usize)
+        .take((end - start) as usize)
+        .collect();
+    (!words.trim().is_empty()).then_some(words)
+}
+
+/// wl-copy holds the selection after the panel closes (a GTK clipboard ends with its window on
+/// Wayland); GTK's own clipboard when wl-copy is not there.
+fn to_clipboard(button: &Button, text: &str) {
     let held = Command::new("wl-copy")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -433,6 +550,14 @@ fn copy(button: &Button, text: &str) {
     if !held {
         button.clipboard().set_text(text);
     }
+}
+
+/// Copies, and the button says so for a moment.
+fn copy(button: &Button, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    to_clipboard(button, text);
     let was = button.label().map(|l| l.to_string()).unwrap_or_default();
     if was == "Copied" {
         return;
