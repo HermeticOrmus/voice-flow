@@ -359,6 +359,8 @@ if [ -n "$text" ]; then
     focus_after="$(focus_id)"
     # One-line preview for the pill — what actually landed.
     preview=$(printf '%s' "$text" | tr '\n' ' ' | head -c 120)
+    # The engine left out words it was not sure of (a silent end, a mumble): say so.
+    [ "$(cat "$STATE_DIR/last-drop" 2>/dev/null || true)" = "cut" ] && preview="Unclear part cut. $preview"
     if [ -n "$focus_before" ] && [ -n "$focus_after" ] && [ "$focus_before" != "$focus_after" ]; then
         # Focus changed during transcription — do NOT type into the wrong
         # window. Leave the text on the clipboard for a deliberate paste.

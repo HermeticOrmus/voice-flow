@@ -207,6 +207,14 @@ class Forecast(unittest.TestCase):
         self.assertTrue(self.pill_state.read_text().startswith("copied:Ctrl+Shift+V "), self.pill_state.read_text())
         self.assertIn("Ctrl+Shift+V", "\n".join(log_lines(self.env, "notify-send")))
 
+    def test_the_pill_says_that_an_unclear_part_was_cut(self):
+        self.env.update(STUB_DROP="cut", STUB_TEXT="Water the plants.")
+        dictate(self.env)
+        state = self.pill_state.read_text()
+        self.assertTrue(state.startswith("done:"), state)
+        self.assertIn("cut", state)
+        self.assertIn("Water the plants.", state)
+
     def test_a_divert_elsewhere_names_ctrl_v(self):
         self.env.update(STUB_CLASS="firefox", STUB_FOCUS_MOVE_AT="4")
         dictate(self.env)

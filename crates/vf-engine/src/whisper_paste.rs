@@ -624,6 +624,9 @@ fn transcribe(cfg: &Cfg, wav: &Path) -> Option<String> {
             "Unclear words cut",
             "whisper was not sure of a part of this take",
         );
+        if cfg.report_dir.is_none() {
+            cfg.drop("cut"); // vf says it in the pill
+        }
         trimmed = words;
     } else if filters::is_junk(logprob, cfg.min_logprob) {
         let p = logprob.unwrap_or_default();

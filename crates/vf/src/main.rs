@@ -202,7 +202,11 @@ impl Flow {
         }
 
         let focus_after = vf_inject::focus_id();
-        let preview = preview(&text);
+        let mut preview = preview(&text);
+        // The engine left out words it was not sure of (a silent end, a mumble): say so.
+        if fs::read_to_string(self.dirs.state.join("last-drop")).is_ok_and(|d| d == "cut") {
+            preview.insert_str(0, "Unclear part cut. ");
+        }
         if !focus_before.is_empty() && !focus_after.is_empty() && focus_before != focus_after {
             // Focus changed during transcription: never type into the wrong window.
             self.divert(&text, &raw, &preview, ms, true);

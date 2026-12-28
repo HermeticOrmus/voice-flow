@@ -315,6 +315,21 @@ class JunkGate(unittest.TestCase):
             self.tearDown()
             self.setUp()
 
+    def test_a_short_clear_take_survives_its_silent_end(self):
+        r = self.stop(json.dumps({"text": " Send it now." + INVENTED, "segments": [
+            {"text": " Send it now.", "avg_logprob": -0.1}, {"text": INVENTED, "avg_logprob": -4.0}]}))
+        self.assertEqual(r.stdout.strip(), "Send it now.")
+
+    def test_a_cut_leaves_word_for_the_pill(self):
+        self.stop(silent_tail(-4.4))
+        self.assertEqual((self.tmp / "run" / "ormus-voice" / "last-drop").read_text(), "cut")
+
+    def test_lines_are_trimmed_the_same_in_both_engines(self):
+        r = self.stop(json.dumps({"text": "x", "segments": [
+            {"text": " one two three\n", "avg_logprob": -0.1}, {"text": " four five", "avg_logprob": -0.1},
+            {"text": INVENTED, "avg_logprob": -4.0}]}))
+        self.assertEqual(r.stdout.strip(), "one two three\nfour five")
+
     def test_a_segment_without_a_score_turns_the_cut_off(self):
         self.assertEqual(self.stop(json.dumps({"text": SPOKEN, "segments": [
             {"text": " Great first step.", "avg_logprob": -4.0},

@@ -294,18 +294,20 @@ transcribe_and_paste() {
                         | if $n == null or $n == 0 then "" else ((map(.l * .p) | add) / $n | tostring) end' 2>/dev/null || true)
                     # The spoken part of a take that also holds segments below the gate: whisper
                     # invents words in a silent end. Empty when nothing is below the gate, when a
-                    # segment has no score, or when the rest is only a stock phrase: under five
-                    # words that are less than half of what was heard.
+                    # segment has no score, or when the rest is like a stock phrase from noise:
+                    # under five words, and not very clear (-0.3; "Thank you." measured -0.66).
                     spoken=$(printf '%s' "$raw" | jq -r \
                         --argjson min "$(awk -v m="$MIN_LOGPROB" 'BEGIN{print m + 0}')" '
                         [.segments[]? | {t: (.text // ""), p: .avg_logprob}] as $all
                         | ($all | map(select((.p | type) == "number" and .p >= $min))) as $kept
-                        | ($kept | map(.t) | join("") | sub("^\\s+"; "") | sub("\\s+$"; "")) as $words
+                        | ($kept | map(.t) | join("")) as $words
+                        | ($kept | map(.t | length) | add) as $n
                         | if any($all[]; (.p | type) != "number") then ""
-                          elif ($kept | length) == ($all | length) then ""
-                          elif ([$words | splits("\\s+")] | length) < 5
-                              and ($words | length) * 2 < ($all | map(.t | length) | add) then ""
-                          else $words end' 2>/dev/null || true)
+                          elif ($kept | length) == ($all | length) or ($n // 0) == 0 then ""
+                          elif ([$words | scan("\\S+")] | length) < 5
+                              and ($kept | map((.t | length) * .p) | add) / $n < -0.3 then ""
+                          else $words end' 2>/dev/null \
+                        | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
                     if silence_phrase "$spoken" || repeats "$spoken"; then spoken=""; fi
                 else
                     text="$raw"
@@ -367,6 +369,7 @@ transcribe_and_paste() {
     # A take with clear speech keeps its spoken segments; last-raw holds all that was heard.
     if [ -n "$spoken" ]; then
         note 2500 "Unclear words cut" "whisper was not sure of a part of this take"
+        [ -n "${VOICE_PASTE_REPORT_DIR:-}" ] || drop cut  # voice-flow says it in the pill
         trimmed="$spoken"
     elif [ -n "$logprob" ] && awk -v p="$logprob" -v m="$MIN_LOGPROB" 'BEGIN{exit !(p < m)}'; then
         note 2500 "🤫 Junk transcript" "(log-prob $logprob — not pasted)"

@@ -13,9 +13,12 @@ pub struct Answer {
     segments: Vec<(String, f64)>,
 }
 
-/// Noise often gives one confident stock phrase: fewer words than this are a take of their own
-/// only when they are at least half of what was heard.
+/// Noise often gives one confident stock phrase (measured: "Thank you." at -0.66). Under this many
+/// words the rest of a take must be very clear.
 const FEW_WORDS: usize = 5;
+/// Clear speech close to the microphone scores near -0.06 (measured); the line between it and a
+/// stock phrase is a choice.
+const VERY_CLEAR: f64 = -0.3;
 
 impl Answer {
     /// The spoken part of a take that also holds segments below the junk gate. Whisper invents
@@ -23,19 +26,17 @@ impl Answer {
     /// (or lets the tail through). None: no segment is below the gate, or the rest is only a stock
     /// phrase; the gate then judges the take as a whole.
     pub fn spoken(&self, min_logprob: f64) -> Option<String> {
-        let kept: Vec<&str> = self
+        let kept: Vec<&(String, f64)> = self
             .segments
             .iter()
             .filter(|(_, p)| *p >= min_logprob)
-            .map(|(t, _)| t.as_str())
             .collect();
         if kept.len() == self.segments.len() {
             return None;
         }
-        let text = sed_trim(&kept.concat());
-        let heard: usize = self.segments.iter().map(|(t, _)| t.chars().count()).sum();
-        let enough =
-            text.split_whitespace().count() >= FEW_WORDS || text.chars().count() * 2 >= heard;
+        let score = weighted(kept.iter().map(|(t, p)| (t.as_str(), *p)))?;
+        let text = sed_trim(&kept.iter().map(|(t, _)| t.as_str()).collect::<String>());
+        let enough = text.split_whitespace().count() >= FEW_WORDS || score >= VERY_CLEAR;
         (enough && !hallucination(&text)).then_some(text)
     }
 }
