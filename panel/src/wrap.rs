@@ -25,6 +25,15 @@ fn lines(widths: &[i32], gap: i32, width: i32) -> Vec<Vec<usize>> {
     out
 }
 
+/// A child and the rectangle it gets.
+struct Placed {
+    child: Widget,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 mod imp {
     use super::*;
 
@@ -57,9 +66,9 @@ mod imp {
             out
         }
 
-        /// (child, x, y, width, line height) for a row of this width, and the height of it all.
+        /// Every child's place in a row of this width, and the height of it all.
         /// A child that expands takes the room left on its line.
-        fn place(&self, widget: &Widget, width: i32) -> (Vec<(Widget, i32, i32, i32, i32)>, i32) {
+        fn place(&self, widget: &Widget, width: i32) -> (Vec<Placed>, i32) {
             let gap = self.gap.get();
             let mut children = Self::children(widget, width);
             let widths: Vec<i32> = children.iter().map(|c| c.1).collect();
@@ -83,9 +92,15 @@ mod imp {
                 }
                 let mut x = 0;
                 for i in line {
-                    let (child, w) = &children[i];
-                    out.push((child.clone(), x, y, *w, height));
-                    x += w + gap;
+                    let (child, width) = children[i].clone();
+                    out.push(Placed {
+                        child,
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                    x += width + gap;
                 }
                 y += height;
             }
@@ -116,8 +131,9 @@ mod imp {
         }
 
         fn allocate(&self, widget: &Widget, width: i32, _: i32, _: i32) {
-            for (child, x, y, w, h) in self.place(widget, width).0 {
-                child.size_allocate(&gtk4::Allocation::new(x, y, w, h), -1);
+            for p in self.place(widget, width).0 {
+                p.child
+                    .size_allocate(&gtk4::Allocation::new(p.x, p.y, p.width, p.height), -1);
             }
         }
     }
